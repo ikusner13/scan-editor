@@ -92,16 +92,16 @@ pub fn import(
 fn benchmark() {
     let root = Path::new("../.runs");
     let engines = Engines::setup(&root.join("gguf"), &|s| println!("{s}")).unwrap();
-    for stem in [
-        "invoice_awful",
-        "form_awful",
-        "letter_awful",
-        "invoice_rough",
-        "invoice",
-    ] {
+    // SCAN_EDITOR_SAMPLES=columns,multipage.pdf picks other files from ../samples (".png" if no extension).
+    let picked = std::env::var("SCAN_EDITOR_SAMPLES").unwrap_or_else(|_| {
+        "invoice_awful,form_awful,letter_awful,invoice_rough,invoice".into()
+    });
+    for file in picked.split(',') {
+        let file = if file.contains('.') { file.to_string() } else { format!("{file}.png") };
+        let stem = file.rsplit_once('.').unwrap().0;
         let dir = root.join("desktop").join(stem);
         let doc = import(
-            &Path::new("../samples").join(format!("{stem}.png")),
+            &Path::new("../samples").join(&file),
             &dir,
             &engines,
             &|s| println!("{stem} {s}"),

@@ -1,0 +1,11 @@
+Change Order 8
+The owner asked to move the laundry from the basement to the first floor. This changes the
+drain and the venting.
+Item Cost
+Reroute drain 1,180.00
+New vent 640.00
+Framing 920.00
+Total 2,740.00
+Figure 2. New laundry location.
+This adds four working days. Final completion moves to April 28.
+Approved by: ____________________ Date: __________
