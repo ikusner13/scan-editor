@@ -76,17 +76,19 @@ pub fn prepare(
 ) -> Result<Vec<(Region, DynamicImage)>> {
     fs::create_dir_all(dir)?;
     let mut crops = vec![];
-    let pages = render_pages(path, &|page, count| {
-        ensure!(
-            !cancel.load(std::sync::atomic::Ordering::Relaxed),
-            "Cancelled"
-        );
-        progress(Progress::new(
-            "Opening your scan",
-            format!("Page {page} of {count}"),
-            Some((page, count)),
-        ));
-        Ok(())
+    let pages = crate::diagnostics::timed("Import decode pages", || {
+        render_pages(path, &|page, count| {
+            ensure!(
+                !cancel.load(std::sync::atomic::Ordering::Relaxed),
+                "Cancelled"
+            );
+            progress(Progress::new(
+                "Opening your scan",
+                format!("Page {page} of {count}"),
+                Some((page, count)),
+            ));
+            Ok(())
+        })
     })?;
     let count = pages.len();
     let single = count == 1;
@@ -281,16 +283,21 @@ pub fn import(
     engines: &Engines,
     progress: &dyn Fn(Progress),
 ) -> Result<Doc> {
-    let crops = prepare(
-        path,
-        dir,
-        &mut Layout::load(&engines.layout)?,
-        progress,
-        &engines.cancel,
-    )?;
-    let primary = engines.read(false, &crops, progress)?;
-    let checks = engines.read(true, &crops, progress)?;
-    assemble(path, dir, &crops, &primary, &checks)
+    use crate::diagnostics::timed;
+    let crops = timed("Import layout", || {
+        prepare(
+            path,
+            dir,
+            &mut Layout::load(&engines.layout)?,
+            progress,
+            &engines.cancel,
+        )
+    })?;
+    let primary = timed("Import primary", || engines.read(false, &crops, progress))?;
+    let checks = timed("Import checker", || engines.read(true, &crops, progress))?;
+    timed("Import assembly", || {
+        assemble(path, dir, &crops, &primary, &checks)
+    })
 }
 #[test]
 #[ignore = "downloads models and runs both engines"]

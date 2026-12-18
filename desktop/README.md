@@ -10,6 +10,14 @@
 6. **Show changes** compares your edits to the first computer reading. **Undo this change** restores one paragraph or cell. Choose **Save as PDF**, then **Save** next to the copy you want. **Clean copy** contains the corrected text and figures. **Marked-up copy** adds highlights, notes, marked changes and a summary. Tick **Also add the original scanned pages at the end** to include the scan. Review what you're sharing.
 7. Use **Documents** to reopen your work. Scans, notes and edit history are saved automatically in `%LOCALAPPDATA%\Scan Editor\documents`. They are ordinary files accessible to your Windows account. Choose a local folder outside OneDrive or other synced folders when exporting sensitive files.
 
+## Feedback
+
+Choose **Send feedback** on the home screen, in the editor or on an error. Click a block first to identify the problem. Review the preview, choose **Save report** and email the Desktop ZIP to Ian. Scan pixels and text are off by default. The ZIP is unencrypted and Windows may sync the Desktop to OneDrive. Keep reports and replay results private.
+
+From the repository root run `uv run --no-project tools/feedback.py "/path/to/feedback.zip"`. It creates a new folder beside the ZIP with the same stem, containing `REPORT.md` and any included images. The report includes replay commands when a page is available. Run the command for your shell from `desktop`. The benchmark may download missing models and writes results beside the report. Replaying one page omits cross-page context.
+
+Technical details include the latest 128 KiB or less of local activity in `%LOCALAPPDATA%\Scan Editor\recent.log`. An uncleared `running` file flags a possible crash on the next launch. Errors use safe summaries and panic traces omit the panic message. To render the form, use the snapshot command below with scenes `feedback-empty`, `feedback-filled` and `feedback-saved`. The saved scene writes a sample ZIP under `target/renders`.
+
 ## Build and verify
 
 Use the whole checkout including the sibling samples directory. Run the commands from `desktop`. Rust 1.99.1 matches Rune's pinned toolchain. The lockfile pins dependencies. No Python, browser, external PDF utilities or paid services are needed to run Scan Editor.

@@ -74,6 +74,15 @@ fn workflow() {
     assert_eq!(rt.state.doc.units[28].text, "65.00");
     assert!(rt.state.doc.units[28].flags.is_empty());
     rt.state.fields[28].set_selection(0, 5);
+    click(&mut rt, "feedback");
+    let report = rt.state.feedback.as_ref().unwrap();
+    assert!(report.location.contains("Block 29"));
+    assert!(report.reading.contains("Selected: 65.00"));
+    click(&mut rt, "include-page");
+    click(&mut rt, "include-text");
+    assert!(rt.state.feedback.as_ref().unwrap().scan);
+    assert!(rt.state.feedback.as_ref().unwrap().text);
+    click(&mut rt, "cancel");
     click(&mut rt, "note");
     click(&mut rt, "note-body");
     rt.key(KeyEvent::from(Key::Text("Checked on paper".into())));
@@ -171,4 +180,16 @@ pub fn diagram(s: &mut State) {
     }
     doc.save(&dir).unwrap();
     s.open(dir)
+}
+
+pub fn feedback(s: &mut State) {
+    redline(s);
+    s.fields[28].set_selection(0, 5);
+    crate::feedback::open(s);
+    let f = s.feedback.as_mut().unwrap();
+    f.category = 0;
+    f.message
+        .replace_text("The price was read as 63.00. It should be 65.00.");
+    f.scan = true;
+    f.text = true;
 }

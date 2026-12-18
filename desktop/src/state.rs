@@ -69,12 +69,14 @@ pub struct Scan {
 }
 #[derive(Default)]
 pub struct State {
+    pub feedback: Option<crate::feedback::Form>,
     pub root: PathBuf,
     pub recent: Vec<(PathBuf, String)>,
     pub doc: Doc,
     pub dir: PathBuf,
     pub fields: Vec<TextEdit>,
     pub scans: Vec<Scan>,
+    pub visible_page: usize,
     pub figures: std::collections::HashMap<usize, Scan>,
     pub tab: usize,
     pub red: bool,
@@ -134,6 +136,7 @@ impl State {
     }
     fn fail(&mut self, job: Job, e: impl std::fmt::Display) {
         self.details = false;
+        crate::diagnostics::log(&crate::diagnostics::error(&job, &e.to_string()));
         self.job = job;
         self.problem = Some(e.to_string())
     }
@@ -215,6 +218,7 @@ impl State {
         status: &str,
         run: impl FnOnce(&dyn Fn(Update)) -> Result<Update> + Send + 'static,
     ) {
+        crate::diagnostics::log(status);
         self.job = job;
         self.problem = None;
         self.details = false;
@@ -252,14 +256,20 @@ impl State {
             changed = true;
             self.busy = matches!(msg, Update::Status(_) | Update::Download(_));
             match msg {
-                Update::Download(p) => self.setup_progress = p,
+                Update::Download(p) => {
+                    if p.file != self.setup_progress.file || p.step != self.setup_progress.step {
+                        crate::diagnostics::log(&format!("Setup step {} {}", p.step + 1, p.file));
+                    }
+                    self.setup_progress = p
+                }
                 Update::Status(p) => {
                     self.status = p.title;
                     self.step = p.step;
                     self.part = p.part
                 }
-                Update::Error(e) => self.problem = Some(e),
+                Update::Error(e) => self.fail(self.job.clone(), e),
                 Update::Ready(e) => {
+                    crate::diagnostics::log("Setup ready");
                     self.engines = Some(e);
                     self.status =
                         "Ready to read offline. Your documents stay on this computer.".into()
@@ -296,7 +306,7 @@ impl State {
             Job::Folder(path) => self.folder(path),
         }
     }
-    pub fn folder(&mut self, path: PathBuf) {
+    pub fn open_folder(path: &std::path::Path) -> std::io::Result<()> {
         let command = if cfg!(windows) {
             "explorer"
         } else if cfg!(target_os = "macos") {
@@ -304,12 +314,14 @@ impl State {
         } else {
             "xdg-open"
         };
-        if let Err(e) = std::process::Command::new(command)
+        std::process::Command::new(command)
             .arg(path.parent().unwrap())
-            .spawn()
-        {
-            self.job = Job::Folder(path);
-            self.problem = Some(e.to_string())
+            .spawn()?;
+        Ok(())
+    }
+    pub fn folder(&mut self, path: PathBuf) {
+        if let Err(e) = Self::open_folder(&path) {
+            self.fail(Job::Folder(path), e)
         }
     }
     pub fn choose(&mut self) {
@@ -344,7 +356,7 @@ impl State {
                     anyhow::bail!("Cancelled")
                 }
                 send(Update::Status("Opening your editable document".into()));
-                let loaded = Self::load(&dir)?;
+                let loaded = crate::diagnostics::timed("Import open editor", || Self::load(&dir))?;
                 if engines.cancel.load(Ordering::Relaxed) {
                     let _ = fs::remove_dir_all(&dir);
                     anyhow::bail!("Cancelled")
@@ -437,6 +449,7 @@ impl State {
         self.active = None;
         self.hover = None;
         self.dir = path;
+        self.visible_page = 0;
         self.scans = scans;
         self.figures = figures;
         self.fields = doc.units.iter().map(|u| TextEdit::new(&u.text)).collect();
@@ -453,8 +466,7 @@ impl State {
                 "Saved locally".into()
             }
             Err(e) => {
-                self.job = Job::Save;
-                self.problem = Some(e.to_string());
+                self.fail(Job::Save, e);
                 "Unsaved edits".into()
             }
         }

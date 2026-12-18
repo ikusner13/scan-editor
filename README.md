@@ -2,6 +2,8 @@
 
 Turn a scanned document into text you can edit, keep track of every change, and save it as a PDF. Everything runs on your own computer. Your documents are never uploaded anywhere.
 
+If something goes wrong, click **Send feedback**, choose what to include, click **Save report**, then email the ZIP on your Desktop to Ian.
+
 ## Download (Windows)
 
 1. **[Download Scan-Editor-Windows.zip](https://github.com/ikusner13/scan-editor/releases/latest/download/Scan-Editor-Windows.zip)**. You can also open **Releases** on the right side of this page and choose the zip under **Assets**.
