@@ -169,6 +169,8 @@ fn inherited<'a>(pdf: &'a Document, mut id: ObjectId, key: &[u8]) -> Option<&'a 
     }
     None
 }
+mod layers;
+
 struct Page {
     id: ObjectId,
     w: f32,
@@ -176,6 +178,7 @@ struct Page {
     matrix: [f32; 6],
     content: String,
     annots: Vec<Object>,
+    digital: bool,
     occupied: Vec<[f32; 4]>,
 }
 impl Page {
@@ -204,19 +207,14 @@ impl Page {
             270 => [0., -(t - b) / w, -(r - l) / h, 0., r, t],
             _ => [(r - l) / w, 0., 0., -(t - b) / h, l, t],
         };
-        let annots = pdf
-            .get_dictionary(id)?
-            .get_deref(b"Annots", pdf)
-            .and_then(Object::as_array)
-            .cloned()
-            .unwrap_or_default();
         Ok(Self {
             id,
             w,
             h,
             matrix,
             content: String::new(),
-            annots,
+            annots: vec![],
+            digital: false,
             occupied: vec![],
         })
     }
@@ -234,6 +232,7 @@ impl Page {
         font: &mut Font,
         rect: [f32; 4],
         body: &str,
+        change: bool,
     ) -> Result<()> {
         let [x, y, w, h] = rect;
         let [a, b] = self.point(x, y);
@@ -271,9 +270,18 @@ impl Page {
             writeln!(ap, "/Marker gs 1 0.87 0.2 rg {x} {y} {w} {h} re f")?;
         } else {
             obj.set("Subtype", "FreeText");
-            obj.set("DA", Object::string_literal("/Helv 10 Tf 0 g"));
-            obj.set("C", vec![1.into(), 0.96.into(), 0.7.into()]);
-            writeln!(ap, "1 0.96 0.7 rg {x} {y} {w} {h} re f 0.14 0.12 0.05 rg")?;
+            if change {
+                obj.set(
+                    "DA",
+                    Object::string_literal("/Helv 10 Tf 0.82 0.04 0.10 rg"),
+                );
+                obj.set("Border", vec![0.into(), 0.into(), 0.into()]);
+                writeln!(ap, "0.82 0.04 0.10 rg")?;
+            } else {
+                obj.set("DA", Object::string_literal("/Helv 10 Tf 0 g"));
+                obj.set("C", vec![1.into(), 0.96.into(), 0.7.into()]);
+                writeln!(ap, "1 0.96 0.7 rg {x} {y} {w} {h} re f 0.14 0.12 0.05 rg")?;
+            }
             font.text(
                 &mut ap,
                 body,
@@ -291,6 +299,9 @@ impl Page {
         Ok(())
     }
     fn finish(self, pdf: &mut Document, font: &Font) -> Result<()> {
+        if self.content.is_empty() && self.annots.is_empty() {
+            return Ok(());
+        }
         let mut resources = inherited(pdf, self.id, b"Resources")
             .and_then(|v| v.as_dict().ok())
             .cloned()
@@ -318,7 +329,15 @@ impl Page {
         page.set("Resources", resources);
         page.set("Contents", streams);
         if !self.annots.is_empty() {
-            page.set("Annots", self.annots)
+            match page.get_mut(b"Annots") {
+                Ok(Object::Reference(id)) => {
+                    let id = *id;
+                    pdf.get_object_mut(id)?.as_array_mut()?.extend(self.annots);
+                }
+                Ok(Object::Array(a)) => a.extend(self.annots),
+                Err(_) | Ok(Object::Null) => page.set("Annots", self.annots),
+                _ => anyhow::bail!("Invalid PDF annotation array"),
+            }
         }
         Ok(())
     }
@@ -329,9 +348,63 @@ fn touches(a: &std::ops::Range<usize>, b: &std::ops::Range<usize>) -> bool {
 }
 
 impl Page {
+    fn margin_rect(&mut self, font: &Font, text: &str) -> [f32; 4] {
+        // Same ten-point type as the FreeText default appearance, in scan pixels.
+        let height = (10.0f32 * 200. / 72.).min(self.h);
+        let width = ((font.width(text) + 0.5) * height).min(self.w);
+        // Start at the page edges, alternating top and bottom for each row.
+        let mut rect = [0., 0., width, height];
+        for i in 0..(self.h / height).ceil() as usize {
+            let inset = (i / 2) as f32 * height;
+            rect[1] = if i % 2 == 0 {
+                inset
+            } else {
+                self.h - inset - height
+            };
+            if !self
+                .occupied
+                .iter()
+                .any(|&[x, y, _, h]| x < width && y < rect[1] + height && y + h > rect[1])
+            {
+                break;
+            }
+        }
+        self.occupied.push(rect);
+        rect
+    }
+
+    fn cell_label(&mut self, at: BoxPx) -> Option<[f32; 4]> {
+        let [x, y, w, h] = at.map(|v| v as f32);
+        let mut above = y.min(h);
+        let mut below = (self.h - y - h).min(h);
+        for &[a, b, width, height] in &self.occupied {
+            if a >= x + w || a + width <= x {
+                continue;
+            }
+            if b + height <= y {
+                above = above.min(y - b - height);
+            }
+            if b >= y + h {
+                below = below.min(b - y - h);
+            }
+        }
+        // Keep the replacement in this column and adjacent to its source.
+        let size = above.max(below);
+        if size < h / 2. {
+            return None;
+        }
+        let rect = [x, if above >= below { y - size } else { y + h }, w, size];
+        self.occupied.push(rect);
+        Some(rect)
+    }
+
     fn label(&mut self, font: &Font, at: BoxPx, text: &str) -> [f32; 4] {
         let [x, y, w, h] = at.map(|n| n as f32);
-        let size = h.clamp(self.w / 100., self.w / 50.);
+        let size = if self.digital {
+            h
+        } else {
+            h.clamp(self.w / 100., self.w / 50.)
+        };
         let width = ((font.width(text) + 0.5) * size).min(self.w);
         let left = x.min(self.w - width);
         let mut candidates = vec![(left, y - size), (x + w, y), (left, y + h), (x - width, y)];
@@ -355,57 +428,84 @@ impl Page {
         self.occupied.push(rect);
         rect
     }
-    fn unit(&mut self, pdf: &mut Document, font: &mut Font, u: &Unit, page: usize) -> Result<()> {
+    fn unit(
+        &mut self,
+        pdf: &mut Document,
+        font: &mut Font,
+        doc: &Doc,
+        u: &Unit,
+        page: usize,
+    ) -> Result<()> {
         let words: Vec<_> = u.words.iter().filter(|w| w.page == page).collect();
         if words.is_empty() {
             return Ok(());
         }
-        let edits = u.edits();
-        // Include the corrected reading exactly once, even for a multiword fix.
-        let mut runs: Vec<(BoxPx, String)> = vec![];
-        for (i, w) in words.iter().enumerate() {
-            let end = words.get(i + 1).map_or_else(
-                || {
-                    u.joins
-                        .iter()
-                        .find(|j| u.cell.is_none() && j.original_offset > w.range.start)
-                        .map_or(u.original.len(), |j| j.original_offset)
-                },
-                |next| next.range.start,
-            );
-            let range = w.range.start..end;
-            let value = u.reading_in(range, &edits).trim().to_owned();
-            let mut rect = w.rect;
-            if let Some(e) = edits
-                .iter()
-                .find(|e| e.fix && w.range.contains(&e.old.start) && e.old.end > end)
-            {
-                for next in words
+        let cell_name = |row: usize, col: usize| {
+            let title = |r, c| {
+                doc.units
                     .iter()
-                    .skip(i + 1)
-                    .take_while(|n| n.range.start < e.old.end)
+                    .find(|v| v.page == u.page && v.bbox == u.bbox && v.cell == Some((r, c)))
+                    .map(|v| v.original.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| format!(" ({s})"))
+                    .unwrap_or_default()
+            };
+            format!(
+                "Row {}{}, column {}{}",
+                row + 1,
+                title(row, 0),
+                col + 1,
+                title(0, col)
+            )
+        };
+        let edits = u.edits();
+        if !self.digital {
+            // Include the corrected reading exactly once, even for a multiword fix.
+            let mut runs: Vec<(BoxPx, String)> = vec![];
+            for (i, w) in words.iter().enumerate() {
+                let end = words.get(i + 1).map_or_else(
+                    || {
+                        u.joins
+                            .iter()
+                            .find(|j| u.cell.is_none() && j.original_offset > w.range.start)
+                            .map_or(u.original.len(), |j| j.original_offset)
+                    },
+                    |next| next.range.start,
+                );
+                let range = w.range.start..end;
+                let value = u.reading_in(range, &edits).trim().to_owned();
+                let mut rect = w.rect;
+                if let Some(e) = edits
+                    .iter()
+                    .find(|e| e.fix && w.range.contains(&e.old.start) && e.old.end > end)
                 {
-                    rect = union(rect, next.rect)
+                    for next in words
+                        .iter()
+                        .skip(i + 1)
+                        .take_while(|n| n.range.start < e.old.end)
+                    {
+                        rect = union(rect, next.rect)
+                    }
+                }
+                if value.is_empty() {
+                    continue;
+                }
+                if let Some((_, s)) = runs.last_mut().filter(|(r, _)| *r == rect) {
+                    s.push(' ');
+                    s.push_str(&value);
+                } else {
+                    runs.push((rect, value))
                 }
             }
-            if value.is_empty() {
-                continue;
+            for (r, text) in runs {
+                let [x, y, w, h] = r.map(|n| n as f32);
+                font.text(
+                    &mut self.content,
+                    &text,
+                    [x, y, w, h.min(self.w / 24.)],
+                    true,
+                )?;
             }
-            if let Some((_, s)) = runs.last_mut().filter(|(r, _)| *r == rect) {
-                s.push(' ');
-                s.push_str(&value);
-            } else {
-                runs.push((rect, value))
-            }
-        }
-        for (r, text) in runs {
-            let [x, y, w, h] = r.map(|n| n as f32);
-            font.text(
-                &mut self.content,
-                &text,
-                [x, y, w, h.min(self.w / 24.)],
-                true,
-            )?;
         }
         for e in edits.iter().filter(|e| !e.fix) {
             let mut marked: Vec<_> = words
@@ -433,6 +533,19 @@ impl Page {
             let exact = marked.iter().all(|w| w.exact);
             let anchor = marked[0].rect;
             writeln!(self.content, "0.82 0.04 0.10 RG 0.82 0.04 0.10 rg")?;
+            let cell_label = if u.cell.is_some() && exact && !value.is_empty() {
+                self.cell_label(anchor)
+            } else {
+                None
+            };
+            if let Some((row, col)) = u.cell
+                && (!exact || (!value.is_empty() && cell_label.is_none()))
+            {
+                let text = format!("{} · “{old}” → “{value}”", cell_name(row, col));
+                let rect = self.margin_rect(font, &text);
+                self.annotate(pdf, font, rect, &text, true)?;
+                continue;
+            }
             if !exact {
                 value = if insertion {
                     format!("Insert nearby: {value}")
@@ -456,8 +569,8 @@ impl Page {
                 }
             }
             if !value.is_empty() {
-                let [a, b, c, d] = self.label(font, anchor, &value);
-                font.text(&mut self.content, &value, [a, b, c, d], false)?;
+                let label = cell_label.unwrap_or_else(|| self.label(font, anchor, &value));
+                font.text(&mut self.content, &value, label, false)?;
             }
         }
         for n in &u.notes {
@@ -469,6 +582,14 @@ impl Page {
             let Some(first) = selected.first() else {
                 continue;
             };
+            if let Some((row, col)) = u.cell
+                && selected.iter().any(|w| !w.exact)
+            {
+                let text = format!("{} · {} {}", cell_name(row, col), n.quote, n.body);
+                let rect = self.margin_rect(font, &text);
+                self.annotate(pdf, font, rect, &text, false)?;
+                continue;
+            }
             let mut rects: Vec<BoxPx> = vec![];
             for word in &selected {
                 if let Some(r) = rects
@@ -481,11 +602,11 @@ impl Page {
                 }
             }
             for r in rects {
-                self.annotate(pdf, font, r.map(|v| v as f32), "")?
+                self.annotate(pdf, font, r.map(|v| v as f32), "", false)?
             }
             if !n.body.is_empty() {
                 let rect = self.label(font, first.rect, &n.body);
-                self.annotate(pdf, font, rect, &n.body)?;
+                self.annotate(pdf, font, rect, &n.body, false)?;
             }
         }
         Ok(())
@@ -494,10 +615,14 @@ impl Page {
 
 pub fn export(doc: &Doc, dir: &Path, dest: &Path) -> Result<()> {
     let mut pdf = background(doc, dir)?;
+    let mut updated = doc.clone();
+    let digital = crate::native_text::locate(&mut updated, dir)?;
+    let doc = &updated;
     let mut font = Font::new(&mut pdf);
     for (i, id) in pdf.get_pages().into_values().enumerate() {
         let (w, h) = image::image_dimensions(dir.join(format!("{i}.png")))?;
         let mut page = Page::new(&pdf, id, w as f32, h as f32)?;
+        page.digital = layers::strip_ocr(&mut pdf, id)? || digital[i];
         page.occupied = doc
             .units
             .iter()
@@ -507,12 +632,13 @@ pub fn export(doc: &Doc, dir: &Path, dest: &Path) -> Result<()> {
             .collect();
         for u in &doc.units {
             if u.figure.is_none() {
-                page.unit(&mut pdf, &mut font, u, i)?;
+                page.unit(&mut pdf, &mut font, doc, u, i)?;
             }
         }
         page.finish(&mut pdf, &font)?;
     }
     font.embed(&mut pdf)?;
+    pdf.prune_objects();
     let mut tmp = tempfile::NamedTempFile::new_in(dest.parent().context("Choose a folder")?)?;
     pdf.save_to(&mut tmp)?;
     tmp.persist(dest)?;
@@ -524,7 +650,7 @@ mod tests {
     use super::*;
     use crate::doc::Note;
 
-    fn fixture() -> Doc {
+    pub(super) fn fixture() -> Doc {
         let mut u = Unit {
             original: "Cost 63 today".into(),
             text: "Cost 65 today".into(),
@@ -605,9 +731,12 @@ mod tests {
         assert_eq!(page.point(0., 0.), [10., 20.]);
         assert_eq!(page.point(180., 80.), [90., 200.]);
         let mut font = Font::new(&mut pdf);
-        page.unit(&mut pdf, &mut font, &doc.units[0], 0)?;
+        page.unit(&mut pdf, &mut font, &doc, &doc.units[0], 0)?;
         assert!(page.content.contains("60 20 20 14 re S"));
         assert!(!page.content.contains(" l S"));
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod fixtures;

@@ -493,39 +493,78 @@ impl Doc {
             rows.insert(0, repeated);
         }
         lines.retain(|l| l.width() > region[2] as f32 / 3.);
+        // The crop can also contain a narrow caption above the grid.
         if lines.len() > rows.len() {
-            let best = lines
-                .windows(rows.len())
-                .enumerate()
-                .max_by_key(|(_, ls)| ls.iter().map(|l| l.width() as u32).sum::<u32>())
-                .unwrap()
-                .0;
-            lines = lines.drain(best..best + rows.len()).collect();
+            lines.retain(|l| l.width() > region[2] as f32 / 2.);
         }
+        let columns = rows[0].len();
+        let full = |indices: &Vec<usize>| {
+            indices.len() == columns
+                && indices
+                    .iter()
+                    .all(|&i| !self.units[i].original.trim().is_empty())
+        };
+        let headers = rows.iter().take_while(|indices| !full(indices)).count();
         let missing = rows.len().saturating_sub(lines.len());
-        for (r, indices) in rows.iter().enumerate() {
-            let mut cells = vec![];
-            if let Some(l) = r.checked_sub(missing).and_then(|k| lines.get(k))
-                && !indices.iter().any(|&i| self.units[i].original.is_empty())
-            {
-                let mut cuts: Vec<_> = (1..l.spans.len())
+        // A merged header can occupy fewer physical lines than logical rows.
+        // Never slide a complete row over a missing or extra body line.
+        let skip = if missing > 0 && missing < headers {
+            headers
+        } else {
+            0
+        };
+        let matched = lines.len() == rows.len() || skip > 0;
+        let mut boundaries = vec![0..usize::MAX; columns - 1];
+        let mut supported = false;
+        if matched {
+            for (row, l) in rows.iter().skip(missing).zip(&lines) {
+                if !full(row) {
+                    continue;
+                }
+                let mut gaps: Vec<_> = (1..l.spans.len())
                     .filter(|&i| l.gap(i) > l.height)
                     .collect();
-                let count = indices.len();
-                cuts.sort_by_key(|&i| std::cmp::Reverse(l.gap(i) as u32));
-                if count > 0 && cuts.len() + 1 >= count {
-                    cuts.truncate(count - 1);
-                    cuts.sort_unstable();
-                    cuts.push(l.spans.len());
-                    let mut a = 0;
-                    for b in cuts {
+                if gaps.len() < boundaries.len() {
+                    continue;
+                }
+                gaps.sort_by_key(|&i| std::cmp::Reverse(l.gap(i) as u32));
+                gaps.truncate(boundaries.len());
+                gaps.sort_unstable();
+                for (b, i) in boundaries.iter_mut().zip(gaps) {
+                    b.start = b.start.max(l.spans[i - 1].end);
+                    b.end = b.end.min(l.spans[i].start);
+                }
+                supported = true;
+            }
+        }
+        // Use a shared gap between columns, not an equal-width estimate. A
+        // missing cell must not shift every following value to the left.
+        let reliable = supported && boundaries.iter().all(|b| !b.is_empty());
+        let cuts = boundaries
+            .iter()
+            .map(|b| b.start.midpoint(b.end))
+            .collect::<Vec<_>>();
+        for (r, indices) in rows.iter().enumerate() {
+            let mut cells = vec![];
+            if reliable && r >= skip && indices.len() == columns {
+                let l = &lines[r - missing];
+                let mut a = 0;
+                for (&i, b) in indices.iter().zip(cuts.iter().copied().chain([usize::MAX])) {
+                    let end = l.spans.partition_point(|span| span.end <= b);
+                    if (end == a) != self.units[i].original.trim().is_empty()
+                        || l.spans.get(end).is_some_and(|span| span.start < b)
+                    {
+                        cells.clear();
+                        break;
+                    }
+                    if end > a {
                         cells.push(Line {
                             height: l.height,
-                            spans: l.spans[a..b].to_vec(),
-                            parts: l.parts[a..b].to_vec(),
+                            spans: l.spans[a..end].to_vec(),
+                            parts: l.parts[a..end].to_vec(),
                         });
-                        a = b;
                     }
+                    a = end;
                 }
             }
             let mut cells = cells.into_iter();

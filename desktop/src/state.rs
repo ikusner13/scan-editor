@@ -459,7 +459,7 @@ impl State {
             if doc.units.iter().any(|u| {
                 u.figure.is_none()
                     && (u.page == i || u.joins.iter().any(|j| j.page == i))
-                    && !u.words.iter().any(|w| w.page == i)
+                    && (u.cell.is_some() || !u.words.iter().any(|w| w.page == i))
             }) {
                 doc.locate(i, w, h, im.as_raw());
             }
@@ -471,6 +471,7 @@ impl State {
                 h: h as f32,
             });
         }
+        crate::native_text::locate(&mut doc, path)?;
         let mut figures = std::collections::HashMap::new();
         for (i, u) in doc.units.iter().enumerate() {
             if let Some(file) = &u.figure {
