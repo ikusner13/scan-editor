@@ -17,11 +17,17 @@ Scan Editor keeps a small record on this computer of the hardware, power setting
 
 The app downloads its reading tools once, about 2.73 GB. Upgrading from 0.2.0 downloads just the new reader, about 1.10 GB. Keep the internet on and leave the app open. A progress bar shows how far along it is. When it finishes, the **Open a scan** button turns on. After that, the app works without the internet.
 
+![The Scan Editor home screen with Open a scan, Send feedback and Settings](docs/screenshots/home.png)
+
 ## Using it
 
 **Quick read** is on by default. The app finds the layout, reads the text and looks for possible missing or extra decimal points and digits in printed text. Turn off **Settings → Quick read** before opening a scan to have a second reader check the text too. This takes longer. Saved documents keep their original reading mode.
 
 On Windows, Scan Editor shows a tip before and during reading if the laptop is on battery, battery saver is on, or Power mode is below **Best performance**. **Power settings** opens the Windows controls. Reading continues while you make changes.
+
+![The editor: the scan on the left with the selected paragraph highlighted, the editable text in the middle and To check on the right](docs/screenshots/editor.png)
+
+*The scan (left), the text you edit (middle) and the review panel (right). The green box on the scan marks the part you're editing.*
 
 1. Choose **Open a scan** and pick a PDF, PNG or JPG.
 2. The scan is on the left and the editable text is in the middle. Click any text to fix it. Every edit is tracked automatically.
@@ -31,6 +37,10 @@ On Windows, Scan Editor shows a tip before and during reading if the laptop is o
 6. Choose **Save as PDF → Original scan with my changes** to keep the scanned pages. Changes match the original print where possible. Reading fixes correct the text you can search and copy without marking the paper.
 
 Your documents are saved on your computer, in `%LOCALAPPDATA%\Scan Editor\documents`. Reopen them with **Documents**.
+
+Diagrams stay as pictures in the text, with their labels listed underneath so you can search and edit them.
+
+![A scanned drain diagram kept as a picture, with its labels listed below it](docs/screenshots/diagram.png)
 
 ## How it works
 
@@ -123,6 +133,8 @@ flowchart TB
 - **Move block up / down** fixes the order if the app got it wrong.
 
 ### Saving a PDF
+
+![The Save as PDF choices](docs/screenshots/save-as-pdf.png)
 
 - **Original scan with my changes** replaces words and numbers in place, matching the original print. If the wording won’t fit or its position is uncertain, look for a note explaining the change. Check the PDF before sharing.
 - **Original scan with changes shown in red** crosses out the old wording and shows the new wording nearby. Choose this to see the changes on paper. You can always review **Changes** and **History** in the editor.
