@@ -51,7 +51,7 @@ def score(name: str, output: str) -> dict:
     spots = []
     for i, s in enumerate(segs):
         # The sample stylesheet renders the section heading in uppercase.
-        if i == 0 and name.startswith("spec"):
+        if i == 0 and name.startswith(("spec", "drawing")):
             sc, start, end = locate(norm(s).lower(), text.lower())
         else:
             sc, start, end = locate(norm(s), text)

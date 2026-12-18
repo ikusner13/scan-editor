@@ -27,6 +27,7 @@ pub struct State {
     pub dir: PathBuf,
     pub fields: Vec<TextEdit>,
     pub scans: Vec<Scan>,
+    pub figures: std::collections::HashMap<usize, Scan>,
     pub tab: usize,
     pub red: bool,
     pub attach: bool,
@@ -117,6 +118,7 @@ impl State {
     }
     pub fn home(&mut self) {
         self.scans.clear();
+        self.figures.clear();
         self.fields.clear();
         self.doc = Doc::default();
         self.pending = None;
@@ -154,15 +156,33 @@ impl State {
                     h: h as f32,
                 });
             }
-            Ok((doc, scans))
+            let mut figures = std::collections::HashMap::new();
+            for (i, u) in doc.units.iter().enumerate() {
+                if let Some(file) = &u.figure {
+                    let im = image::open(path.join(file))?.into_rgba8();
+                    let (w, h) = im.dimensions();
+                    let pixels = Pixels::new();
+                    pixels.set(w, h, im.into_raw());
+                    figures.insert(
+                        i,
+                        Scan {
+                            pixels,
+                            w: w as f32,
+                            h: h as f32,
+                        },
+                    );
+                }
+            }
+            Ok((doc, scans, figures))
         };
         match load() {
-            Ok((doc, scans)) => {
+            Ok((doc, scans, figures)) => {
                 self.pending = None;
                 self.active = None;
                 self.hover = None;
                 self.dir = path;
                 self.scans = scans;
+                self.figures = figures;
                 self.fields = doc.units.iter().map(|u| TextEdit::new(&u.text)).collect();
                 self.doc = doc;
                 self.tab = 0;
@@ -188,6 +208,20 @@ impl State {
             self.doc.edit(i, text, false);
             self.save()
         }
+    }
+    pub fn move_active(&mut self, delta: isize) {
+        if let Some(i) = self.active
+            && !self.doc.units[i].furniture()
+        {
+            self.shift(i, Some(delta))
+        } else {
+            self.status = "Click a paragraph, table or diagram to move it.".into()
+        }
+    }
+    pub fn shift(&mut self, i: usize, delta: Option<isize>) {
+        self.doc.move_block(i, delta);
+        self.tab = 0;
+        self.save()
     }
     pub fn undo(&mut self, i: usize) {
         self.pending = None;

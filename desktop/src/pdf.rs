@@ -26,6 +26,7 @@ struct Word {
     text: String,
 }
 struct Line {
+    picture: Option<(Image, Size)>,
     words: Vec<Word>,
     edges: Vec<f32>,
     heading: bool,
@@ -106,6 +107,7 @@ impl Layout {
         }
         for line in words {
             self.lines.push(Line {
+                picture: None,
                 words: line,
                 edges: edges.clone(),
                 heading,
@@ -116,11 +118,33 @@ impl Layout {
         self.row(vec![(BODY, vec![(Equal, s.into(), false)])], heading)
     }
     fn page(&mut self, pdf: &mut Document, font: &Font) {
-        for lines in self.lines.chunks(((HEIGHT - 2. * LEFT) / LINE) as usize) {
+        let mut remaining = self.lines.as_slice();
+        while !remaining.is_empty() {
+            let mut space = HEIGHT - 2. * LEFT;
+            let n = remaining
+                .iter()
+                .take_while(|line| {
+                    space -= line
+                        .picture
+                        .as_ref()
+                        .map_or(LINE, |(_, size)| size.height());
+                    space >= 0.
+                })
+                .count()
+                .max(1);
+            let lines = &remaining[..n];
+            remaining = &remaining[n..];
             let mut page = pdf.start_page_with(PageSettings::from_wh(WIDTH, HEIGHT).unwrap());
             let mut surface = page.surface();
             let mut y = LEFT;
             for line in lines {
+                if let Some((image, size)) = &line.picture {
+                    surface.push_transform(&krilla::geom::Transform::from_translate(LEFT, y));
+                    surface.draw_image(image.clone(), *size);
+                    surface.pop();
+                    y += size.height();
+                    continue;
+                }
                 let mut rect = |x, y, w, h, color: rgb::Color| {
                     let mut path = PathBuilder::new();
                     if let Some(r) = Rect::from_xywh(x, y, w, h) {
@@ -249,6 +273,8 @@ pub fn export(doc: &Doc, dir: &Path, dest: &Path, red: bool, attach: bool) -> Re
         lines: vec![],
     };
     let mut notes = vec![];
+    let slots = doc.baseline();
+    let blocks = doc.blocks();
     for page in 0..doc.pages {
         if red {
             layout.label("REDLINE   /   Changes from the scanned original", true);
@@ -258,10 +284,40 @@ pub fn export(doc: &Doc, dir: &Path, dest: &Path, red: bool, attach: bool) -> Re
             );
         }
         let mut cells = vec![];
-        for u in doc.units.iter().filter(|u| u.page == page) {
+        let furniture = |top: bool| {
+            doc.units.iter().enumerate().filter_map(move |(i, u)| {
+                (u.page == page && u.furniture() && u.kind.starts_with("header") == top)
+                    .then_some(i)
+            })
+        };
+        let body = slots
+            .iter()
+            .zip(&blocks)
+            .filter(|(slot, _)| doc.units[**slot].page == page)
+            .flat_map(|(_, r)| r.clone());
+        for i in furniture(true).chain(body).chain(furniture(false)) {
+            let u = &doc.units[i];
             if !cells.is_empty() && u.cell.is_none_or(|(_, c)| c == 0) {
                 let w = BODY / cells.len() as f32;
                 layout.row(cells.drain(..).map(|v| (w, v)).collect(), false);
+            }
+            if red && let Some(msg) = doc.movement(i) {
+                layout.label(msg, true)
+            }
+            if let Some(name) = &u.figure {
+                let path = dir.join(name);
+                let (w, h) = image::image_dimensions(&path)?;
+                let scale = (BODY / w as f32).min((HEIGHT - 2. * LEFT) / h as f32);
+                let image =
+                    Image::from_png(fs::read(path)?.into(), true).map_err(|e| anyhow!(e))?;
+                let size = Size::from_wh(w as f32 * scale, h as f32 * scale).unwrap();
+                layout.lines.push(Line {
+                    picture: Some((image, size)),
+                    words: vec![],
+                    edges: vec![],
+                    heading: false,
+                });
+                continue;
             }
             let body = runs(u, red, Some(notes.len()));
             for n in &u.notes {
@@ -326,5 +382,44 @@ pub fn export(doc: &Doc, dir: &Path, dest: &Path, red: bool, attach: bool) -> Re
         }
     }
     fs::write(dest, pdf.finish().map_err(|e| anyhow!("{e:?}"))?)?;
+    Ok(())
+}
+
+#[test]
+fn figure_moves_with_its_image_in_both_exports() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    image::RgbImage::from_pixel(50, 10, image::Rgb([220, 0, 0]))
+        .save(dir.path().join("figure.png"))?;
+    let mut d = Doc {
+        pages: 1,
+        units: vec![
+            Unit {
+                text: "Title".into(),
+                ..Default::default()
+            },
+            Unit {
+                figure: Some("figure.png".into()),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    for red in [false, true] {
+        let mut top = vec![];
+        for delta in [None, Some(-1)] {
+            d.move_block(1, delta);
+            let path = dir.path().join("out.pdf");
+            export(&d, dir.path(), &path, red, false)?;
+            let page = crate::import::images(&path)?.remove(0).to_rgb8();
+            top.push(
+                (0..page.height())
+                    .find(|&y| page.get_pixel(300, y)[1] < 50)
+                    .unwrap(),
+            );
+        }
+        if !red {
+            assert!(top[1] < top[0])
+        }
+    }
     Ok(())
 }

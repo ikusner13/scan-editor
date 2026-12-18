@@ -52,10 +52,33 @@ pub fn prepare(
 ) -> Result<Vec<(Region, DynamicImage)>> {
     fs::create_dir_all(dir)?;
     let mut crops = vec![];
-    for (page, im) in images(path)?.into_iter().enumerate() {
+    let pages = images(path)?;
+    let single = pages.len() == 1;
+    for (page, im) in pages.into_iter().enumerate() {
         im.save(dir.join(format!("{page}.png")))?;
-        for region in layout.detect(&im, page)? {
-            let crop = region.crop(&im);
+        let regions = layout.detect(&im, page)?;
+        if single && crate::layout::simple(&regions, im.width()) {
+            let table = crate::grid::crop(&im);
+            if table.is_some() || !regions.iter().any(|r| r.kind == "table") {
+                crops.push((
+                    Region::rectangular("page", page, [0, 0, im.width(), im.height()]),
+                    im,
+                ));
+                if let Some((bbox, crop)) = table {
+                    crops.push((Region::rectangular("table", page, bbox), crop));
+                }
+                continue;
+            }
+        }
+        for region in regions {
+            let mut crop = region.crop(&im);
+            if region.kind == "header" && crop.height() < 48 {
+                crop = crop.resize_exact(
+                    crop.width() * 2,
+                    crop.height() * 2,
+                    image::imageops::FilterType::CatmullRom,
+                );
+            }
             crops.push((region, crop));
         }
     }
@@ -74,11 +97,88 @@ pub fn assemble(
         pages: crops.last().unwrap().0.page + 1,
         ..Default::default()
     };
+    if crops[0].0.kind == "page" {
+        let read = |raw: &[String]| {
+            parse::context(
+                &raw[0],
+                raw.get(1).map(String::as_str),
+                crops.get(1).map(|c| c.0.bbox()),
+                0,
+            )
+        };
+        doc.units = read(primary);
+        let other = read(checks);
+        for table in [true, false] {
+            let plain = other
+                .iter()
+                .filter(|u| u.bbox.is_some() == table)
+                .map(|u| u.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let ids = doc
+                .units
+                .iter()
+                .enumerate()
+                .filter_map(|(i, u)| (u.bbox.is_some() == table).then_some(i))
+                .collect::<Vec<_>>();
+            let mut group = ids
+                .iter()
+                .map(|&i| std::mem::take(&mut doc.units[i]))
+                .collect::<Vec<_>>();
+            doubts(&mut group, &plain);
+            for (i, u) in ids.into_iter().zip(group) {
+                doc.units[i] = u;
+            }
+        }
+        doc.save(dir)?;
+        return Ok(doc);
+    }
     let mut furniture = vec![];
     for (i, (((region, image), a), b)) in crops.iter().zip(primary).zip(checks).enumerate() {
-        let read = |s: &str| parse::region(s, &region.kind, region.page, region.bbox());
-        let mut units = read(a);
-        let other = read(b);
+        let read = |s: &str| {
+            let mut text = s.to_owned();
+            // Readers sometimes omit blank signature rules. Only restore fields
+            // when there is a long run of ink under the labels.
+            if region.kind == "text"
+                && s.trim().ends_with(':')
+                && s.matches(':').count() == 2
+                && !s.contains('_')
+            {
+                let gray = image.to_luma8();
+                if gray
+                    .rows()
+                    .skip(gray.height() as usize / 2)
+                    .any(|row| row.filter(|p| p[0] < 180).count() > gray.width() as usize / 3)
+                {
+                    text = s.replace(':', ": __________");
+                }
+            }
+            parse::region(&text, &region.kind, region.page, region.bbox())
+        };
+        // A line drawing with two callouts can look like a single table row.
+        // A figure caption immediately below it disambiguates the layout.
+        let captioned = region.kind == "table"
+            && a.matches("<nl>").count() == 1
+            && primary
+                .get(i + 1)
+                .is_some_and(|s| s.trim_start().to_lowercase().starts_with("figure "))
+            && crops.get(i + 1).is_some_and(|(r, _)| {
+                r.page == region.page && r.bbox()[1] >= region.bbox()[1] + region.bbox()[3]
+            });
+        let decode = |raw: &str| {
+            let output = read(raw);
+            if !captioned {
+                return output;
+            }
+            let labels = output
+                .into_iter()
+                .map(|u| u.text)
+                .collect::<Vec<_>>()
+                .join(" ");
+            parse::region(&labels, "callouts", region.page, region.bbox())
+        };
+        let mut units = decode(a);
+        let other = decode(b);
         doubts(
             &mut units,
             &other
@@ -87,10 +187,24 @@ pub fn assemble(
                 .collect::<Vec<_>>()
                 .join(" "),
         );
-        if region.figure() {
+        if region.figure() || captioned {
             let name = format!("figure-{i}.png");
             image.save(dir.join(&name))?;
-            units[0].figure = Some(name);
+            let picture = crate::doc::Unit {
+                page: region.page,
+                kind: if captioned {
+                    "image".into()
+                } else {
+                    region.kind.clone()
+                },
+                bbox: Some(region.bbox()),
+                figure: Some(name),
+                ..Default::default()
+            };
+            if !picture.furniture() {
+                units[0].kind = "callouts".into();
+            }
+            units.insert(0, picture);
         }
         if units[0].furniture() {
             furniture.extend(units)
@@ -154,6 +268,24 @@ fn benchmark() -> Result<()> {
     let primary = run(false)?;
     let checker = run(true)?;
     for (path, dir, r) in jobs {
+        let check_dir = dir.join("checker");
+        fs::create_dir_all(&check_dir)?;
+        let check = assemble(
+            &path,
+            &check_dir,
+            &crops[r.clone()],
+            &checker[r.clone()],
+            &checker[r.clone()],
+        )?;
+        fs::write(
+            dir.join("checker.txt"),
+            check
+                .units
+                .iter()
+                .map(|u| u.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+        )?;
         assemble(
             &path,
             &dir,

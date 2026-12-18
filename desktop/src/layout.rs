@@ -46,6 +46,20 @@ fn intersection(a: &Region, b: &Region) -> f32 {
     area(&poly)
 }
 impl Region {
+    pub fn rectangular(kind: &str, page: usize, [x, y, w, h]: BoxPx) -> Self {
+        Self {
+            kind: kind.into(),
+            page,
+            score: 1.,
+            query: 0,
+            quad: [
+                [x as f32, y as f32],
+                [(x + w) as f32, y as f32],
+                [(x + w) as f32, (y + h) as f32],
+                [x as f32, (y + h) as f32],
+            ],
+        }
+    }
     pub fn bbox(&self) -> BoxPx {
         let min = |i: usize| self.quad.iter().map(|p| p[i]).fold(f32::INFINITY, f32::min) as u32;
         let max = |i: usize| self.quad.iter().map(|p| p[i]).fold(0., f32::max).ceil() as u32;
@@ -182,6 +196,27 @@ impl Layout {
         {
             kept.retain(|r| r.kind != "image" || area(&r.quad) <= full * w * h)
         }
+        // A line spanning two separately detected columns is often a duplicate
+        // of the last line on each side. Prefer the two disjoint fragments.
+        let split = |r: &Region| {
+            if r.kind != "text" {
+                return false;
+            }
+            let parts: Vec<_> = kept
+                .iter()
+                .filter(|k| {
+                    k.kind == "text"
+                        && area(&k.quad) < area(&r.quad) * 0.8
+                        && intersection(k, r) > area(&k.quad) * 0.55
+                })
+                .collect();
+            parts.iter().any(|a| {
+                parts
+                    .iter()
+                    .any(|b| a.bbox()[0] + a.bbox()[2] < b.bbox()[0])
+            })
+        };
+        let kept: Vec<_> = kept.iter().filter(|r| !split(r)).cloned().collect();
         let mut regions: Vec<_> = kept
             .iter()
             .filter(|r| {
@@ -198,6 +233,21 @@ impl Layout {
             .cloned()
             .collect();
         regions.sort_by_key(|r| order.iter().position(|&i| i == r.query));
+        // A short line below both columns (e.g. a signature) closes the section.
+        if let Some(bottom) = regions.iter().max_by_key(|r| r.bbox()[1]) {
+            let [x, y, _, bh] = bottom.bbox();
+            if bottom.kind == "text"
+                && x < w as u32 / 4
+                && bh < h as u32 / 16
+                && regions.iter().any(|r| r.bbox()[0] > w as u32 / 2)
+                && regions
+                    .iter()
+                    .all(|r| r.query == bottom.query || r.bbox()[1] + r.bbox()[3] <= y)
+            {
+                let id = bottom.query;
+                regions.sort_by_key(|r| r.query == id);
+            }
+        }
         ensure!(
             !regions.is_empty(),
             "No readable regions on page {}",
@@ -205,4 +255,19 @@ impl Layout {
         );
         Ok(regions)
     }
+}
+
+// A full-page reading keeps field names and values in context. Keep complex
+// layouts and multi-page documents on the region path.
+pub fn simple(regions: &[Region], w: u32) -> bool {
+    !regions
+        .iter()
+        .any(|r| r.figure() || r.kind.contains("formula") || r.kind == "footnote")
+        && !regions.iter().any(|a| {
+            regions.iter().any(|b| {
+                let [x, y, bw, bh] = a.bbox();
+                let [u, v, _, vh] = b.bbox();
+                x + bw < u && y < v + vh && v < y + bh && bw > w / 6
+            })
+        })
 }

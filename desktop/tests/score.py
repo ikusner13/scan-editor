@@ -18,7 +18,10 @@ for folder in sorted((root / ".runs/desktop").glob("*/document.json")):
     truth = (root / "samples" / f"{name}.txt").read_text()
     doc = json.loads(folder.read_text())
     text = " ".join(u["original"] for u in doc["units"])
-    raw, crop, _, _, checker = json.loads((folder.parent / "raw-0.json").read_text())
+    readings = json.loads((folder.parent / "paddle.json").read_text())
+    raw = readings[0][1]
+    crop = name.startswith("invoice") and len(readings) == 2
+    checker = (folder.parent / "checker.txt").read_text()
     print(name, "Paddle", score(truth, text), "GLM", score(truth, checker))
     if crop:
         print("  whole page alone", score(truth, raw))

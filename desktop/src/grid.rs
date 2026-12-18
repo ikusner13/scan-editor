@@ -76,7 +76,7 @@ pub fn crop(page: &DynamicImage) -> Option<(BoxPx, DynamicImage)> {
     });
     Some((bbox, aligned.into()))
 }
-#[cfg(any(test, debug_assertions))]
+#[cfg(test)]
 pub fn detect(gray: &GrayImage) -> Option<BoxPx> {
     locate(gray).map(|r| r.0)
 }
