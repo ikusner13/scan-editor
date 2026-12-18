@@ -3,6 +3,7 @@ use crate::{
     engine::Engines,
     layout::{Layout, Region},
     parse,
+    state::Progress,
 };
 use anyhow::{Result, ensure};
 use image::DynamicImage;
@@ -70,7 +71,7 @@ pub fn prepare(
     path: &Path,
     dir: &Path,
     layout: &mut Layout,
-    progress: &dyn Fn(String),
+    progress: &dyn Fn(Progress),
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<Vec<(Region, DynamicImage)>> {
     fs::create_dir_all(dir)?;
@@ -80,7 +81,11 @@ pub fn prepare(
             !cancel.load(std::sync::atomic::Ordering::Relaxed),
             "Cancelled"
         );
-        progress(format!("Opening page {page} of {count}…"));
+        progress(Progress::new(
+            "Opening your scan",
+            format!("Page {page} of {count}"),
+            Some((page, count)),
+        ));
         Ok(())
     })?;
     let count = pages.len();
@@ -90,9 +95,13 @@ pub fn prepare(
             !cancel.load(std::sync::atomic::Ordering::Relaxed),
             "Cancelled"
         );
-        progress(format!(
-            "Reading page {} of {count}…   Finding the layout",
-            page + 1
+        progress(Progress::new(
+            "Reading your scan",
+            format!(
+                "Step 1 of 3 · Finding the layout · page {} of {count}",
+                page + 1
+            ),
+            Some((page + 1, count)),
         ));
         im.save(dir.join(format!("{page}.png")))?;
         let regions = layout.detect(&im, page)?;
@@ -270,7 +279,7 @@ pub fn import(
     path: &Path,
     dir: &Path,
     engines: &Engines,
-    progress: &dyn Fn(String),
+    progress: &dyn Fn(Progress),
 ) -> Result<Doc> {
     let crops = prepare(
         path,

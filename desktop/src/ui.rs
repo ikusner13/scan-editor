@@ -45,6 +45,42 @@ fn button(
         .on_press(action)
 }
 use crate::state::Job;
+fn bar(ratio: f32) -> El {
+    el().w(616.).h(10.).radius(5.).fill(c(LINE)).child(
+        el().w(616. * ratio.clamp(0., 1.))
+            .h(10.)
+            .radius(5.)
+            .fill(c(TEAL)),
+    )
+}
+fn checkbox(key: &str, name: &str, on: bool, action: impl Fn(&mut State) + 'static) -> El {
+    row()
+        .key(key.to_owned())
+        .role("checkbox")
+        .label(name.to_owned())
+        .focusable(true)
+        .hit()
+        .items_center()
+        .gap(10.)
+        .child(
+            el().size(22., 22.)
+                .radius(5.)
+                .border(2., c(if on { TEAL } else { MUTED }))
+                .fill(c(if on { TEAL } else { PAPER }))
+                .center()
+                .child(
+                    text(if on { "✓" } else { "" })
+                        .font(type_::TITLE)
+                        .color(c(PAPER)),
+                ),
+        )
+        .child(
+            text(name.to_owned())
+                .font(TextStyle::new(16., 600.))
+                .color(c(INK)),
+        )
+        .on_press(action)
+}
 fn heading(title: &str) -> El {
     text(title.to_owned())
         .font(TextStyle::new(25., 650.).lh(33.))
@@ -102,6 +138,19 @@ fn problem(s: &State, error: &str) -> El {
     .any(|v| lower.contains(v))
     {
         "There isn’t enough room on this computer. Free up disk space and try again."
+    } else if matches!(s.job, Job::Setup)
+        && [
+            "network",
+            "dns",
+            "resolve",
+            "connect",
+            "timed out",
+            "offline",
+        ]
+        .iter()
+        .any(|v| lower.contains(v))
+    {
+        "This computer couldn’t reach the internet. Check that you’re online, then try again."
     } else if lower.contains("checksum") {
         "A download was damaged. Check your internet connection and try again."
     } else if lower.contains("missing local file") {
@@ -160,7 +209,26 @@ fn working(s: &State) -> El {
         elapsed % 60
     ));
     if !matches!(s.job, Job::Setup) {
-        let mut p = panel(&s.status).child(timer);
+        let mut p = panel(&s.status);
+        if !s.step.is_empty() {
+            p = p.child(
+                text(s.step.clone())
+                    .font(TextStyle::new(16., 600.))
+                    .color(c(INK))
+                    .wrap(),
+            )
+        }
+        if let Some((done, total)) = s.part {
+            p = p.child(bar(done as f32 / total.max(1) as f32)).child(
+                row()
+                    .w_full()
+                    .child(label(format!("Part {done} of {total}")).color(c(TEAL)))
+                    .child(el().grow(1.))
+                    .child(timer),
+            )
+        } else {
+            p = p.child(timer)
+        }
         if matches!(s.job, Job::Import(_) | Job::Open(_)) {
             p = p
                 .child(label("Your original file stays unchanged."))
@@ -172,7 +240,7 @@ fn working(s: &State) -> El {
     let (summary, ratio) = state.summary();
     let mut p=panel("Setting up Scan Editor (one time only)")
         .child(label("We’re downloading reading tools to this computer so you can work offline afterwards, and your documents never leave this computer.").wrap())
-        .child(el().w(616.).h(10.).radius(5.).fill(c(LINE)).child(el().w(616.*ratio).h(10.).radius(5.).fill(c(TEAL))))
+        .child(bar(ratio))
         .child(row().child(text(summary).color(c(TEAL)).font(type_::TITLE)).child(el().grow(1.)).child(timer));
     for (i, title) in [
         "Reading tools",
@@ -222,11 +290,50 @@ fn working(s: &State) -> El {
     screen(details(p, s, &state.file))
 }
 fn export_options(s: &State) -> El {
-    screen(panel("Save as PDF")
-    .child(label("A clean copy contains the corrected text and figures only. A marked-up copy also shows what you changed, your highlights and notes.").wrap())
-    .child(row().child(button("attach",if s.attach{"✓ Attach original scan"}else{"Attach original scan"},s.attach,|s|s.attach = !s.attach)))
-    .child(label("This adds the original pages at the end of the PDF.").wrap())
-    .child(row().gap(10.).child(button("clean","Clean copy",true,|s|s.export(false))).child(button("red-pdf","Marked-up copy",true,|s|s.export(true))).child(button("back","Cancel",false,|s|s.options=false))))
+    let choice = |key: &str, name: &str, about: &str, red: bool| {
+        row()
+            .w_full()
+            .items_center()
+            .gap(16.)
+            .padding(14.)
+            .radius(10.)
+            .border(1., c(LINE))
+            .child(
+                col()
+                    .grow(1.)
+                    .gap(4.)
+                    .child(
+                        text(name.to_owned())
+                            .font(TextStyle::new(16., 600.))
+                            .color(c(INK)),
+                    )
+                    .child(label(about.to_owned()).wrap()),
+            )
+            .child(button(key, "Save", true, move |s| s.export(red)))
+    };
+    screen(
+        panel("Save as PDF")
+            .child(label("Choose which copy you want.").wrap())
+            .child(choice(
+                "clean",
+                "Clean copy",
+                "The corrected text and figures only, ready to share.",
+                false,
+            ))
+            .child(choice(
+                "red-pdf",
+                "Marked-up copy",
+                "Shows what you changed, plus your highlights and notes.",
+                true,
+            ))
+            .child(checkbox(
+                "attach",
+                "Also add the original scanned pages at the end",
+                s.attach,
+                |s| s.attach = !s.attach,
+            ))
+            .child(row().child(button("back", "Cancel", false, |s| s.options = false))),
+    )
 }
 fn settings(s: &State) -> El {
     if s.confirm_delete {
@@ -237,14 +344,12 @@ fn settings(s: &State) -> El {
     }
     let mut p=panel("Settings")
         .child(label("Editing").color(c(TEAL)))
-        .child(row().child(button("show-hint",if s.hide_hint{"Show editing tips"}else{"Hide editing tips"},false,State::toggle_hint)))
-        .child(label("Show a short reminder about editing when you open a document.").wrap())
+        .child(checkbox("show-hint","Show editing tips",!s.hide_hint,State::toggle_hint))
+        .child(label("Shows a one-line reminder about editing when you open a document.").wrap())
         .child(el().w_full().h(1.).fill(c(LINE)))
         .child(label("Reading and privacy").color(c(TEAL)))
-        .child(row().items_center().gap(12.)
-            .child(button("collect",if s.collection_off{"Off"}else{"On"},!s.collection_off,State::toggle_collection))
-            .child(text("Save my corrections to improve reading later").font(TextStyle::new(16.,600.)).color(c(INK))))
-        .child(label("Save a copy of the scan area and your corrected or confirmed text on this computer. Turning this off stops new copies and keeps existing ones.").wrap());
+        .child(checkbox("collect","Save my corrections to improve reading later",!s.collection_off,State::toggle_collection))
+        .child(label("Keeps a copy of the scan area and your corrected or confirmed text on this computer, never online. Unticking this stops new copies and keeps the ones already saved.").wrap());
     if s.correction_count == 0 {
         p = p.child(label(if s.status == "Saved corrections deleted" {
             "Saved corrections deleted."
@@ -549,7 +654,7 @@ fn sidebar(s: &State, width: f32) -> El {
         .scroll(ScrollSpec::default());
     if s.tab == 2 && s.doc.units.iter().any(|u| !u.flags.is_empty()) {
         list = list
-            .child(label("The two readers saw this differently. Check it against the scan.").wrap())
+            .child(label("Two readers went over this scan and disagreed on these words. Compare each one with the scan on the left, then pick the right version.").wrap())
     }
     let mut count = 0;
     for (i, u) in s.doc.units.iter().enumerate() {
@@ -594,13 +699,14 @@ fn sidebar(s: &State, width: f32) -> El {
             2 => {
                 for (j, f) in u.flags.iter().enumerate() {
                     count += 1;
-                    let mut item = entry();
+                    let word = &u.text[f.range.clone()];
+                    let mut actions = row().gap(8.);
                     if let Some(value) = f.replacement.clone() {
                         let range = f.range.clone();
-                        item = item.child(button(
+                        actions = actions.child(button(
                             &format!("use-{i}-{j}"),
-                            "Use the second reading",
-                            false,
+                            format!("Use “{value}”"),
+                            true,
                             move |s| {
                                 let mut corrected = s.doc.units[i].text.clone();
                                 corrected.replace_range(range.clone(), &value);
@@ -610,53 +716,51 @@ fn sidebar(s: &State, width: f32) -> El {
                         ));
                     }
                     list = list.child(
-                        item.child(
-                            text(format!(
-                                "“{}” · The second reader {}",
-                                &u.text[f.range.clone()],
-                                f.alt
-                            ))
-                            .font(type_::BODY)
-                            .wrap()
-                            .color(c(INK)),
-                        )
-                        .child(
-                            row()
-                                .gap(8.)
-                                .child({
-                                    let range = f.range.clone();
-                                    row()
-                                        .key(format!("fix-{i}-{j}"))
-                                        .hit()
-                                        .role("button")
-                                        .label("Fix text")
-                                        .focusable(true)
-                                        .px(12.)
-                                        .h(32.)
-                                        .radius(7.)
-                                        .center()
-                                        .fill(c(TEAL))
-                                        .child(text("Fix text").color(c(PAPER)).font(type_::TITLE))
-                                        .on_press(move |s: &mut State, tx: &mut Tx| {
-                                            s.red = false;
-                                            s.active = Some(i);
-                                            s.hover = Some(i);
-                                            s.fields[i].set_selection(range.start, range.end);
-                                            tx.focus(format!("unit-{i}"), false);
-                                            tx.scroll_center(format!("unit-{i}"));
-                                            tx.scroll_center(format!(
-                                                "scan-{}",
-                                                s.doc.units[i].page
-                                            ))
-                                        })
-                                })
-                                .child(button(
-                                    &format!("check-{i}-{j}"),
-                                    "It's right",
-                                    false,
-                                    move |s| s.check(i, j),
-                                )),
-                        ),
+                        entry()
+                            .child(
+                                text(format!("Now reads “{word}”. The second reader {}.", f.alt))
+                                    .font(type_::BODY)
+                                    .wrap()
+                                    .color(c(INK)),
+                            )
+                            .child(
+                                actions
+                                    .child({
+                                        let range = f.range.clone();
+                                        row()
+                                            .key(format!("fix-{i}-{j}"))
+                                            .hit()
+                                            .role("button")
+                                            .label("Type a fix")
+                                            .focusable(true)
+                                            .px(12.)
+                                            .h(32.)
+                                            .radius(7.)
+                                            .center()
+                                            .fill(c(BG))
+                                            .child(
+                                                text("Type a fix").color(c(INK)).font(type_::TITLE),
+                                            )
+                                            .on_press(move |s: &mut State, tx: &mut Tx| {
+                                                s.red = false;
+                                                s.active = Some(i);
+                                                s.hover = Some(i);
+                                                s.fields[i].set_selection(range.start, range.end);
+                                                tx.focus(format!("unit-{i}"), false);
+                                                tx.scroll_center(format!("unit-{i}"));
+                                                tx.scroll_center(format!(
+                                                    "scan-{}",
+                                                    s.doc.units[i].page
+                                                ))
+                                            })
+                                    })
+                                    .child(button(
+                                        &format!("check-{i}-{j}"),
+                                        format!("Keep “{word}”"),
+                                        false,
+                                        move |s| s.check(i, j),
+                                    )),
+                            ),
                     )
                 }
             }
@@ -698,10 +802,14 @@ fn sidebar(s: &State, width: f32) -> El {
         .h_full()
         .gap(10.)
         .child(tabs)
-        .child(label(if count == 1 {
-            "1 entry".into()
-        } else {
-            format!("{count} entries")
+        .child(label({
+            let (one, many) = [
+                ("change", "changes"),
+                ("note", "notes"),
+                ("item to check", "items to check"),
+                ("event", "events"),
+            ][s.tab];
+            format!("{count} {}", if count == 1 { one } else { many })
         }))
         .child(list)
 }

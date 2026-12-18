@@ -117,7 +117,11 @@ fn main() {
                 sample::error(s, "The source pixels changed");
                 s.job = state::Job::Correction(0, None)
             }),
-            ("opening-page", |s| sample::busy(s, "Opening page 2 of 3…")),
+            ("opening-page", |s| {
+                sample::busy(s, "Opening your scan");
+                s.step = "Page 2 of 3".into();
+                s.part = Some((2, 3))
+            }),
             ("zip-error", |s| {
                 sample::error(s, "Access denied");
                 s.job = state::Job::Archive
@@ -146,18 +150,24 @@ fn main() {
                 sample::error(s, "Access denied");
                 s.job = crate::state::Job::Export(false)
             }),
-            ("start", |s| sample::busy(s, "Getting ready to read")),
+            ("start", |s| {
+                sample::busy(s, "Getting ready to read");
+                s.step = "Step 2 of 3 · Reading the text".into()
+            }),
             ("layout", |s| {
-                sample::busy(s, "Reading page 2 of 3…   Finding the layout")
+                sample::busy(s, "Reading your scan");
+                s.step = "Step 1 of 3 · Finding the layout · page 2 of 3".into();
+                s.part = Some((2, 3))
             }),
             ("reading", |s| {
-                sample::busy(s, "Reading page 2 of 3…   Reading text   ·   Part 9 of 19")
+                sample::busy(s, "Reading your scan");
+                s.step = "Step 2 of 3 · Reading the text · page 2 of 3".into();
+                s.part = Some((9, 19))
             }),
             ("double-check", |s| {
-                sample::busy(
-                    s,
-                    "Reading page 2 of 3…   Double-checking with a second reader   ·   Part 9 of 19",
-                )
+                sample::busy(s, "Reading your scan");
+                s.step = "Step 3 of 3 · Double-checking with a second reader · page 2 of 3".into();
+                s.part = Some((9, 19))
             }),
             ("saving", |s| {
                 sample::busy(s, "Saving your PDF");
