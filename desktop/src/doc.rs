@@ -62,11 +62,18 @@ impl Unit {
         self.flags.retain_mut(|f| {
             let r = &mut f.range;
             if r.end <= prefix {
-                return true;
+                return r.end < prefix
+                    || next[prefix..]
+                        .chars()
+                        .next()
+                        .is_none_or(char::is_whitespace);
             }
             if r.start >= end {
                 *r = shift(r.start)..shift(r.end);
-                return true;
+                return next[..r.start]
+                    .chars()
+                    .next_back()
+                    .is_none_or(char::is_whitespace);
             }
             false
         });
@@ -201,6 +208,18 @@ mod tests {
                 .all(|(tag, _)| *tag == ChangeTag::Equal)
         );
         assert_eq!(d.log.len(), 2)
+    }
+    #[test]
+    fn digit_added_at_end() {
+        let mut u = [Unit {
+            original: "Due 45".into(),
+            text: "Due 45".into(),
+            ..Default::default()
+        }];
+        doubts(&mut u, "Due 456");
+        assert_eq!(u[0].flags.len(), 1);
+        u[0].replace("Due 456".into());
+        assert!(u[0].flags.is_empty());
     }
     #[test]
     fn missing_digit() {

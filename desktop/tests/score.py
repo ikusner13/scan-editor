@@ -1,11 +1,17 @@
 """Run from desktop with ../.venv/bin/python tests/score.py after the ignored benchmark."""
 import json
+import re
+from xml.etree import ElementTree
 import sys
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root))
 from bench import score
+
+sample_source = (root / "samples/make_samples.py").read_text()
+table = ElementTree.fromstring(re.search(r"<table>.*?</table>", sample_source, re.S)[0])
+expected = {(r, c): cell.text for r, row in enumerate(table) for c, cell in enumerate(row)}
 
 for folder in sorted((root / ".runs/desktop").glob("*/document.json")):
     name = folder.parent.name
@@ -16,7 +22,9 @@ for folder in sorted((root / ".runs/desktop").glob("*/document.json")):
     print(name, "Paddle", score(truth, text), "GLM", score(truth, checker))
     if crop:
         print("  whole page alone", score(truth, raw))
-        for unit in doc["units"]:
-            if unit["cell"] is not None:
-                print(unit["original"], end=" | ")
-        print()
+        cells = {tuple(u["cell"]): u["original"] for u in doc["units"] if u["cell"] is not None}
+        matches = sum(cells.get(key) == value for key, value in expected.items())
+        print(f"  {matches}/{len(expected)} invoice cells correct, {len(cells)} detected")
+        for line in truth.splitlines():
+            if line.startswith(("Subtotal", "Sales tax", "Total due")):
+                assert text.count(line) == 1, (name, line)

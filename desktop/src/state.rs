@@ -136,7 +136,7 @@ impl State {
                 }
             }
         }
-        recent.sort_by(|a, b| b.0.cmp(&a.0));
+        recent.sort_by_key(|entry| std::cmp::Reverse(entry.0));
         self.recent = recent.into_iter().map(|(_, p, n)| (p, n)).collect();
     }
     pub fn open(&mut self, path: PathBuf) {
@@ -158,6 +158,9 @@ impl State {
         };
         match load() {
             Ok((doc, scans)) => {
+                self.pending = None;
+                self.active = None;
+                self.hover = None;
                 self.dir = path;
                 self.scans = scans;
                 self.fields = doc.units.iter().map(|u| TextEdit::new(&u.text)).collect();
@@ -179,11 +182,15 @@ impl State {
     pub fn edit(&mut self, i: usize) {
         let text = self.fields[i].text.clone();
         if text != self.doc.units[i].text {
+            if self.pending.as_ref().is_some_and(|(id, _)| *id == i) {
+                self.pending = None;
+            }
             self.doc.edit(i, text, false);
             self.save()
         }
     }
     pub fn undo(&mut self, i: usize) {
+        self.pending = None;
         let original = self.doc.units[i].original.clone();
         self.fields[i] = TextEdit::new(&original);
         self.doc.edit(i, original, true);
