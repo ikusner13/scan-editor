@@ -382,3 +382,70 @@ fn pdfium_datasheet() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn note_avoids_image_above_heading() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    let (mut pdf, id) = source(
+        dir,
+        &[
+            "q 160 0 0 20 40 86 cm /Logo Do Q",
+            "BT /F 14 Tf 40 74 Td (Standard Designation) Tj ET",
+        ],
+    )?;
+    let logo = stream(
+        &mut pdf,
+        dictionary! {"Type"=>"XObject","Subtype"=>"Image","Width"=>1,"Height"=>1,
+        "ColorSpace"=>"DeviceRGB","BitsPerComponent"=>8},
+        vec![0, 240, 215],
+    );
+    pdf.get_dictionary_mut(id)?
+        .get_mut(b"Resources")?
+        .as_dict_mut()?
+        .get_mut(b"XObject")?
+        .as_dict_mut()?
+        .set("Logo", logo);
+    let path = dir.join("heading.pdf");
+    pdf.save(&path)?;
+    let im = crate::import::images(&path)?.remove(0).into_rgba8();
+    im.save(dir.join("0.png"))?;
+    let heading = "Standard Designation";
+    let mut doc = Doc {
+        pages: 1,
+        units: vec![Unit {
+            original: heading.into(),
+            text: heading.into(),
+            notes: vec![Note {
+                range: 0..heading.len(),
+                quote: heading.into(),
+                body: "Dad note here".into(),
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    doc.locate(0, im.width(), im.height(), im.as_raw());
+    let out = run(dir, pdf, &doc, "logo-note")?;
+    let annots = out.get_page_annotations(id)?;
+    let rect = |kind: &[u8]| -> Result<Vec<f32>> {
+        let a = annots
+            .iter()
+            .find(|a| a.get(b"Subtype").and_then(Object::as_name).ok() == Some(kind))
+            .context("Missing annotation")?;
+        Ok(a.get(b"Rect")?
+            .as_array()?
+            .iter()
+            .map(Object::as_float)
+            .collect::<lopdf::Result<_>>()?)
+    };
+    let highlight = rect(b"Highlight")?;
+    let label = rect(b"FreeText")?;
+    // PDF coordinates are bottom-up. The closest clear space is just below the heading.
+    assert!(
+        label[3] <= highlight[1] && highlight[1] - label[3] < label[3] - label[1],
+        "{highlight:?} {label:?}"
+    );
+    assert!(label[0] >= highlight[0] && label[2] <= highlight[2]);
+    Ok(())
+}

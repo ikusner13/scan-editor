@@ -170,6 +170,7 @@ fn inherited<'a>(pdf: &'a Document, mut id: ObjectId, key: &[u8]) -> Option<&'a 
     None
 }
 mod layers;
+mod notes;
 
 struct Page {
     id: ObjectId,
@@ -180,6 +181,7 @@ struct Page {
     annots: Vec<Object>,
     digital: bool,
     occupied: Vec<[f32; 4]>,
+    labels: Vec<(BoxPx, String)>,
     margin_notes: Vec<(String, bool)>,
 }
 impl Page {
@@ -217,6 +219,7 @@ impl Page {
             annots: vec![],
             digital: false,
             occupied: vec![],
+            labels: vec![],
             margin_notes: vec![],
         })
     }
@@ -460,14 +463,19 @@ impl Page {
         Some(rect)
     }
 
-    fn label(&mut self, font: &Font, at: BoxPx, text: &str) -> [f32; 4] {
-        let [x, y, w, h] = at.map(|n| n as f32);
+    fn label_size(&self, font: &Font, h: f32, text: &str) -> (f32, f32) {
         let size = if self.digital {
             h
         } else {
             h.clamp(self.w / 100., self.w / 50.)
         };
         let width = ((font.width(text) + 0.5) * size).min(self.w);
+        (width, size)
+    }
+
+    fn label(&mut self, font: &Font, at: BoxPx, text: &str) -> [f32; 4] {
+        let [x, y, w, h] = at.map(|n| n as f32);
+        let (width, size) = self.label_size(font, h, text);
         let left = x.min(self.w - width);
         let mut candidates = vec![(left, y - size), (x + w, y), (left, y + h), (x - width, y)];
         for i in 2..=(self.h / size).ceil() as i32 {
@@ -627,9 +635,9 @@ impl Page {
                 .copied()
                 .filter(|w| touches(&Unit::current_range(w.range.clone(), &edits), &n.range))
                 .collect();
-            let Some(first) = selected.first() else {
+            if selected.is_empty() {
                 continue;
-            };
+            }
             if let Some((row, col)) = u.cell
                 && selected.iter().any(|w| !w.exact)
             {
@@ -648,12 +656,13 @@ impl Page {
                     rects.push(word.rect)
                 }
             }
-            for r in rects {
-                self.annotate(pdf, font, r.map(|v| v as f32), "", false)?
-            }
             if !n.body.is_empty() {
-                let rect = self.label(font, first.rect, &n.body);
-                self.annotate(pdf, font, rect, &n.body, false)?;
+                self.labels.push((rects[0], n.body.clone()));
+            }
+            for r in rects {
+                let rect = r.map(|v| v as f32);
+                self.annotate(pdf, font, rect, "", false)?;
+                self.occupied.push(rect);
             }
         }
         Ok(())
@@ -667,7 +676,8 @@ pub fn export(doc: &Doc, dir: &Path, dest: &Path) -> Result<()> {
     let doc = &updated;
     let mut font = Font::new(&mut pdf);
     for (i, id) in pdf.get_pages().into_values().enumerate() {
-        let (w, h) = image::image_dimensions(dir.join(format!("{i}.png")))?;
+        let png = dir.join(format!("{i}.png"));
+        let (w, h) = image::image_dimensions(&png)?;
         let mut page = Page::new(&pdf, id, w as f32, h as f32)?;
         page.digital = layers::strip_ocr(&mut pdf, id)? || digital[i].is_some();
         // Estimated blank cells must not crowd a replacement off the page.
@@ -679,11 +689,13 @@ pub fn export(doc: &Doc, dir: &Path, dest: &Path) -> Result<()> {
                 .map(|w| w.rect.map(|x| x as f32))
                 .collect()
         });
+        let printed = page.occupied.len();
         for u in &doc.units {
             if u.figure.is_none() {
                 page.unit(&mut pdf, &mut font, doc, u, i)?;
             }
         }
+        page.write_labels(&mut pdf, &mut font, &png, printed)?;
         page.write_margin_notes(&mut pdf, &mut font)?;
         page.finish(&mut pdf, &font)?;
     }
