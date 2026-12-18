@@ -343,7 +343,7 @@ fn export_options(s: &State) -> El {
         (!u.notes.is_empty() || u.edits().iter().any(|e| !e.fix))
             && (u.words.is_empty() || u.words.iter().any(|w| !w.exact))
     }) {
-        panel=panel.child(label("Some positions are approximate. A red outline and a label will show changes near those words.").wrap());
+        panel=panel.child(label("Some positions are approximate. Uncertain cells get a margin note with the row and column. Other changes get an outline and label.").wrap());
     }
     screen(
         panel

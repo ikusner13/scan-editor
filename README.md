@@ -124,7 +124,7 @@ flowchart TB
 
 ### Saving a PDF
 
-- **Original scan with my changes** keeps each scanned page in place. A red line crosses out old wording and the new wording appears nearby. Where the exact word is uncertain, a red outline and label show the change. The old text stays readable. Never use this as redaction.
+- **Original scan with my changes** keeps each scanned page in place. A red line crosses out old wording and the new wording appears nearby. If a table cell is uncertain, a margin note names its row and column. Other uncertain changes get a red outline and label. The old text stays readable. Never use this as redaction.
 - Notes and highlights are printable PDF comments. Choose the option to print comments in your PDF viewer.
 - **Retyped copy** makes a new layout with edited text and figures. **Retyped copy with edit history** also shows edits, notes and a summary. Moving blocks changes these copies only.
 
