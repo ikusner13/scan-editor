@@ -29,3 +29,5 @@ rfd = "0.15"
 hayro = "0.10"
 krilla = "0.6"
 tempfile = "3"
+rune-text-fonts = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b" }
+ttf-parser = "0.25"
