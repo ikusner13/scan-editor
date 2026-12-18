@@ -1,4 +1,4 @@
-use crate::grid::BoxPx;
+use crate::layout::BoxPx;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use similar::{Algorithm, ChangeTag, TextDiff, capture_diff_slices};
@@ -16,7 +16,11 @@ pub struct Note {
     pub body: String,
 }
 #[derive(Serialize, Deserialize, Default, Debug)]
+#[serde(default)]
 pub struct Unit {
+    pub kind: String,
+    pub figure: Option<String>,
+    pub joins: Vec<Join>,
     pub original: String,
     pub text: String,
     pub title: bool,
@@ -26,7 +30,20 @@ pub struct Unit {
     pub flags: Vec<Flag>,
     pub notes: Vec<Note>,
 }
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Join {
+    pub page: usize,
+    pub bbox: BoxPx,
+    pub offset: usize,
+}
 impl Unit {
+    pub fn furniture(&self) -> bool {
+        matches!(
+            self.kind.as_str(),
+            "header" | "header_image" | "footer" | "footer_image" | "number"
+        )
+    }
+
     pub fn label(&self, i: usize) -> String {
         let page = self.page + 1;
         if let Some((r, c)) = self.cell {
@@ -107,8 +124,95 @@ pub struct Doc {
     pub units: Vec<Unit>,
     pub log: Vec<Event>,
     pub pages: usize,
+    #[serde(default)]
+    pub order: Vec<usize>,
+    #[serde(default)]
+    pub moved: Vec<usize>,
 }
 impl Doc {
+    // Unit indices stay fixed so text edits, notes and events survive reordering.
+    pub fn baseline(&self) -> Vec<usize> {
+        self.units
+            .iter()
+            .enumerate()
+            .filter_map(|(i, u)| {
+                (!u.furniture() && u.cell.is_none_or(|cell| cell == (0, 0))).then_some(i)
+            })
+            .collect()
+    }
+    pub fn blocks(&self) -> Vec<Range<usize>> {
+        let mut ranges = vec![];
+        let base = self.baseline();
+        let ids = if self.order.is_empty() {
+            &base
+        } else {
+            &self.order
+        };
+        for &start in ids {
+            let mut end = start + 1;
+            if self.units[start].cell.is_some() {
+                while end < self.units.len() && self.units[end].cell.is_some_and(|p| p != (0, 0)) {
+                    end += 1
+                }
+            }
+            ranges.push(start..end);
+        }
+        ranges
+    }
+    pub fn display(&self) -> Vec<Range<usize>> {
+        let mut blocks = self.blocks();
+        blocks.extend(
+            self.units
+                .iter()
+                .enumerate()
+                .filter_map(|(i, u)| u.furniture().then_some(i..i + 1)),
+        );
+        blocks
+    }
+    pub fn move_block(&mut self, unit: usize, delta: Option<isize>) {
+        let Some(block) = self.blocks().into_iter().find(|r| r.contains(&unit)) else {
+            return;
+        };
+        let id = block.start;
+        let base = self.baseline();
+        if self.order.is_empty() {
+            self.order = base.clone()
+        }
+        let from = self.order.iter().position(|&n| n == id).unwrap();
+        let to = match delta {
+            None => base.iter().position(|&n| n == id).unwrap(),
+            Some(d) => from.saturating_add_signed(d).min(base.len() - 1),
+        };
+        if to == from {
+            return;
+        }
+        self.order.remove(from);
+        self.order.insert(to, id);
+        if !self.moved.contains(&id) {
+            self.moved.push(id)
+        }
+        self.moved
+            .retain(|n| base.iter().position(|i| i == n) != self.order.iter().position(|i| i == n));
+        self.record(
+            id,
+            if delta.is_some() {
+                "Moved"
+            } else {
+                "Undo move"
+            },
+            format!("Block {}", from + 1),
+            format!("Block {}", to + 1),
+        );
+    }
+    pub fn movement(&self, i: usize) -> Option<String> {
+        if !self.moved.contains(&i) {
+            return None;
+        }
+        let a = self.baseline().iter().position(|&j| j == i)? + 1;
+        let b = self.order.iter().position(|&j| j == i)? + 1;
+        Some(format!("Moved from {a} to {b}"))
+    }
+
     pub fn record(&mut self, i: usize, kind: &str, before: String, after: String) {
         self.log.push(Event {
             at: chrono::Local::now().to_rfc3339(),
@@ -184,6 +288,23 @@ pub fn doubts(units: &mut [Unit], checker: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn moving_a_cell_moves_the_table_and_preserves_ids() {
+        let mut doc = Doc::default();
+        for cell in [None, Some((0, 0)), Some((0, 1)), Some((1, 0)), None] {
+            doc.units.push(Unit {
+                cell,
+                ..Default::default()
+            });
+        }
+        doc.move_block(2, Some(-1));
+        assert_eq!(doc.blocks(), [1..4, 0..1, 4..5]);
+        assert_eq!(doc.baseline(), [0, 1, 4]);
+        assert_eq!(doc.moved, [1]);
+        doc.move_block(1, None);
+        assert!(doc.moved.is_empty());
+        assert_eq!(doc.order, doc.baseline());
+    }
     #[test]
     fn redline() {
         let mut d = Doc::default();
