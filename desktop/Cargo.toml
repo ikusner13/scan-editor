@@ -1,0 +1,31 @@
+[package]
+name = "scan-editor"
+version = "0.1.0"
+edition = "2024"
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png","jpeg"] }
+ureq = { version = "3", features = ["json"] }
+base64 = "0.22"
+sha2 = "0.10"
+zip = { version = "6", default-features = false, features = ["deflate"] }
+flate2 = "1"
+tar = "0.4"
+regex = "1"
+similar = "2"
+html-escape = "0.2"
+dirs = "6"
+uuid = { version = "1", features = ["v4"] }
+chrono = "0.4"
+rfd = "0.15"
+hayro = "0.10"
+krilla = "0.6"
+tempfile = "3"
