@@ -29,10 +29,35 @@ pub enum Job {
     Export(bool),
     Folder(PathBuf),
 }
+#[derive(Clone, Default)]
+pub struct Progress {
+    pub title: String,
+    pub step: String,
+    pub part: Option<(usize, usize)>,
+}
+impl Progress {
+    pub fn new(title: &str, step: String, part: Option<(usize, usize)>) -> Self {
+        Self {
+            title: title.into(),
+            step,
+            part,
+        }
+    }
+}
+impl From<&str> for Progress {
+    fn from(title: &str) -> Self {
+        Self::new(title, String::new(), None)
+    }
+}
+impl std::fmt::Display for Progress {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}  {}", self.title, self.step)
+    }
+}
 enum Update {
     Download(Setup),
     Saved(PathBuf),
-    Status(String),
+    Status(Progress),
     Ready(Engines),
     Open(PathBuf, Loaded),
     Error(String),
@@ -59,6 +84,8 @@ pub struct State {
     pub pending: Option<(usize, Range<usize>)>,
     pub note: TextEdit,
     pub status: String,
+    pub step: String,
+    pub part: Option<(usize, usize)>,
     pub busy: bool,
     pub details: bool,
     pub job: Job,
@@ -192,6 +219,8 @@ impl State {
         self.problem = None;
         self.details = false;
         self.status = status.into();
+        self.step.clear();
+        self.part = None;
         self.started = Some(std::time::Instant::now());
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
@@ -224,7 +253,11 @@ impl State {
             self.busy = matches!(msg, Update::Status(_) | Update::Download(_));
             match msg {
                 Update::Download(p) => self.setup_progress = p,
-                Update::Status(s) => self.status = s,
+                Update::Status(p) => {
+                    self.status = p.title;
+                    self.step = p.step;
+                    self.part = p.part
+                }
                 Update::Error(e) => self.problem = Some(e),
                 Update::Ready(e) => {
                     self.engines = Some(e);

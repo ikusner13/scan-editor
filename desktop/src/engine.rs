@@ -169,17 +169,21 @@ impl Engines {
         &self,
         checker: bool,
         pages: &[(crate::layout::Region, DynamicImage)],
-        progress: &dyn Fn(String),
+        progress: &dyn Fn(crate::state::Progress),
     ) -> Result<Vec<String>> {
         let (model, proj, name) = if checker {
-            (2, 3, "Double-checking with a second reader")
+            (2, 3, "Step 3 of 3 · Double-checking with a second reader")
         } else {
-            (1, 0, "Reading text")
+            (1, 0, "Step 2 of 3 · Reading the text")
         };
         let mut errors = vec![];
         for path in &self.servers {
             ensure!(!self.cancel.load(Ordering::Relaxed), "Cancelled");
-            progress(format!("Getting ready to read  ·  {name}"));
+            progress(crate::state::Progress::new(
+                "Getting ready to read",
+                name.into(),
+                None,
+            ));
             let run = || -> Result<Vec<_>> {
                 let start = || {
                     Server::start(
@@ -195,12 +199,14 @@ impl Engines {
                     .enumerate()
                     .map(|(i, (region, image))| {
                         ensure!(!self.cancel.load(Ordering::Relaxed), "Cancelled");
-                        progress(format!(
-                            "Reading page {} of {}…   {name}   ·   Part {} of {}",
-                            region.page + 1,
-                            pages.last().unwrap().0.page + 1,
-                            i + 1,
-                            pages.len()
+                        progress(crate::state::Progress::new(
+                            "Reading your scan",
+                            format!(
+                                "{name} · page {} of {}",
+                                region.page + 1,
+                                pages.last().unwrap().0.page + 1
+                            ),
+                            Some((i + 1, pages.len())),
                         ));
                         let instruction = instruction(&region.kind, checker);
                         let short = checker && region.kind != "page" && region.kind != "table";
