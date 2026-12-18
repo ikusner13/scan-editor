@@ -1,0 +1,59 @@
+# Scan Editor
+
+## Install on Windows
+
+1. Sign in to GitHub and open the private repository you were invited to. Choose **Releases**, open the latest Windows release, and under **Assets** choose **Scan-Editor-Windows.zip**. The source code downloads don't contain the app.
+2. In Downloads, right-click the ZIP and choose **Extract All**, then **Extract**. Open the extracted folder and double-click **Scan Editor.exe**.
+3. This personal build is unsigned. If Windows says **Windows protected your PC**, check that you got the ZIP directly from the trusted private release. Choose **More info**, then **Run anyway** only if the source and filename are right. If your computer blocks it, leave its security settings on.
+4. Keep the internet connected during first setup. The app downloads the local reader and checker (about 3.25 GB of model files, plus two Windows runtimes). It shows the file and downloaded megabytes. Wait for **Ready**. You can disconnect after setup.
+5. Choose **Open a scan** and select a PNG, JPG or PDF. The left side shows the original. Edit the middle and review the right side. Select text in one paragraph or cell to highlight it or add a note. **To check** shows disagreements between the two readers. They can both get the same digit wrong. Check important dates, names and amounts against the paper even when the list is empty.
+6. **Show changes** compares your edits to the first computer reading. **Undo this change** restores one paragraph or cell. **Clean PDF** includes the edited text, highlights and notes. **Redline PDF** also includes the marked changes and a summary. **Attach scan** adds the original pages to the export. Review what you're sharing.
+7. Use **Documents** to reopen your work. Scans, notes and edit history are saved automatically in `%LOCALAPPDATA%\Scan Editor\documents`. They are ordinary files accessible to your Windows account. Choose a local folder outside OneDrive or other synced folders when exporting sensitive files.
+
+## Build and verify
+
+Use the whole checkout including the sibling samples directory. Run the commands from `desktop`. Rust 1.99.1 matches Rune's pinned toolchain. The lockfile pins dependencies. No Python, browser, external PDF utilities or paid services are needed to run Scan Editor.
+
+- **Windows x64** — Install Visual Studio 2022 Build Tools with **Desktop development with C++** and the Windows SDK. Install Rust through rustup using MSVC. Use Developer PowerShell. Install CMake and NASM for native dependencies if the build tools don't provide them.
+- **macOS on Apple silicon** — Run `xcode-select --install`, then install Rust with rustup and install CMake. The pinned llama.cpp release supplies an ARM64 Mac runtime.
+- **Linux x64 or ARM64** — On Ubuntu install `build-essential pkg-config cmake libwayland-dev libxkbcommon-dev libvulkan1 mesa-vulkan-drivers libdbus-1-dev` and Rust with rustup. The file picker uses the desktop's file chooser portal.
+
+```sh
+rustup toolchain install 1.99.1 --profile minimal
+cargo +1.99.1 build --locked --release
+cargo +1.99.1 test --locked
+cargo +1.99.1 build --locked
+target/debug/scan-editor --scene invoice --snap target/renders/invoice.png --settle --scale 1
+target/debug/scan-editor --scene redline --snap target/renders/redline.png --settle --scale 1
+```
+
+Run `target/release/scan-editor` (add `.exe` on Windows). The workflow packages the unsigned Windows executable and licenses for manual release. It does not publish anything. The headless test opens an invoice using recorded OCR output, drives Rune's fields and buttons, saves both PDFs under `target/renders/documents/example`, rasterizes them, and verifies reopening. The debug scenes replay an earlier, unstraightened scan with a known misread price so a correction is visible. Headless testing on macOS does not exercise Windows drivers, native dialogs or SmartScreen.
+
+### Reproduce local recognition
+
+```sh
+cargo +1.99.1 test --locked benchmark -- --ignored --nocapture
+../.venv/bin/python tests/score.py
+```
+
+The optional scorer imports the repository's existing `bench.score` using the prototype environment. The ignored test uses the real downloader and engines, storing runtime assets in `../.runs/gguf` and results in `../.runs/desktop`. Set `SCAN_EDITOR_LLAMA` to an absolute local llama-server path to test a development build instead. Normal app data lives under the OS local data directory in **Scan Editor**. The model and release manifests pin the model revisions, llama.cpp b13435 and SHA-256 checksums. Downloads go to temporary files and only verified files are installed. The app runs the models one at a time on a private loopback port with an API key, proxies and redirects disabled for OCR, and llama.cpp offline. Windows installs both builds during setup and tries CPU if the Vulkan pass fails. There is no telemetry or updater.
+
+### Why the table crop works
+
+On the three invoice scans a global dark-pixel test produced peaks covering 80%, 39% and 39% of the width. Comparing the ink with the paper above and below it raised the peaks to 82%, 80% and 76%. Searching slopes from −0.070 to +0.070 in steps of 0.001 covers the sample generator's ±4° skew. The detector measures local contrast over 0.4% of the page width, uses a 24-level contrast difference and requires at least three rules above 40% width. It found the grid on all three invoices and none of the six letter/form scans. It straightens the crop with the prototype's 12-pixel margin. The whole-page pass alone found 81.82% of numbers on the awful invoice. The initial unstraightened crop reached 96.97%.
+
+The detector handles one wide ruled region per page. Narrow, borderless, heavily skewed or separated tables may stay as lines or be combined. Whole-page HTML, OTSL and aligned rows are parsed when available. Only matching rows are replaced so a subtotal outside the crop remains. The scan overlay is available for detected grids. The models don't return reliable positions for ordinary paragraphs.
+
+The PDF reader renders at 200 dpi. The generation settings follow the prototype (temperature zero and 4,096 output tokens). A truncated response fails the import. Large documents and model loading can require substantial memory. Exports use US Letter, reflow text with embedded Inter, and append rasterized page images when requested. This is a transcription, not a reproduction of the original typography. Characters outside the font's coverage may be missing.
+
+### Results on the supplied scans
+
+On Apple silicon with llama.cpp b13435, the straightened crop restored the remaining price. Paddle produced 30 of 30 exact cells on each of the office, rough and awful invoices. All three totals appeared once on each page. Scores use the same normalization, character error rate and word and number recall as the prototype. Lower character error is better.
+
+| Awful scan | Paddle character error | Words found | Numbers found | GLM character error | Words found | Numbers found |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Form | 1.58% | 97.92% | 75% | 1.27% | 97.92% | 75% |
+| Invoice | 0.18% | 100% | 100% | 0.18% | 98.86% | 96.97% |
+| Letter | 0.22% | 99.33% | 93.75% | 0.11% | 99.33% | 93.75% |
+
+Both engines mistook permit 04471 for 04491, so the comparison missed it. The letter's 38 feet came back as 14 and 18, so it was flagged even though both readings were wrong.

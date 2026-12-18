@@ -1,0 +1,47 @@
+name: Scan Editor
+on:
+  workflow_dispatch:
+  push:
+    paths: ['desktop/**', 'samples/**', '.github/workflows/scan-editor.yml']
+permissions:
+  contents: read
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwayland-dev libxkbcommon-dev libvulkan1 mesa-vulkan-drivers libdbus-1-dev
+      - run: rustup toolchain install 1.99.1 --profile minimal
+      - run: cargo +1.99.1 test --locked
+      - run: cargo +1.99.1 build --locked
+      - name: Render review screens
+        shell: bash
+        run: |
+          target/debug/scan-editor --scene invoice --snap target/renders/invoice.png --settle
+          target/debug/scan-editor --scene redline --snap target/renders/redline.png --settle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: review-${{ runner.os }}
+          path: desktop/target/renders
+      - run: cargo +1.99.1 build --locked --release
+      - name: Package unsigned Windows build
+        if: runner.os == 'Windows'
+        run: |
+          Copy-Item target/release/scan-editor.exe "Scan Editor.exe"
+          Compress-Archive -Path "Scan Editor.exe", README.md, licenses -DestinationPath Scan-Editor-Windows.zip
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: Scan-Editor-Windows
+          path: desktop/Scan-Editor-Windows.zip
