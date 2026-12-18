@@ -30,6 +30,107 @@ On Windows, Scan Editor shows a tip before and during reading if the laptop is o
 
 Your documents are saved on your computer, in `%LOCALAPPDATA%\Scan Editor\documents`. Reopen them with **Documents**.
 
+## How it works
+
+### The big picture
+
+Everything below happens on your computer. The internet is only used once, the first time, to download the reading tools.
+
+```mermaid
+flowchart LR
+    A["📄 Your scan<br/>(PDF, PNG or JPG)"] --> B["1. Find the layout<br/>What is a paragraph, a table,<br/>a drawing, a page number?"]
+    B --> C["2. Read each part<br/>An AI reader turns each<br/>piece into text"]
+    C --> D{"Quick read<br/>turned off?"}
+    D -- "yes" --> E["3. Double-check<br/>A second reader reads it again.<br/>Disagreements go to To check"]
+    D -- "no (default)" --> F
+    E --> F["Put it back together<br/>in reading order"]
+    F --> G["✏️ Edit, highlight,<br/>add notes"]
+    G --> H["💾 Save as PDF"]
+```
+
+### Step 1: Find the layout
+
+Ordinary PDF tools read a page left to right, top to bottom. That's why tables, columns and diagrams come out jumbled. Scan Editor first looks at the whole page and marks out each part, the way you would with a highlighter, then decides the order a person would read them in.
+
+```
+┌─────────────────────────────────────────┐
+│  [header]  Chapter 3              ← kept apart from the text
+│                                         │
+│  ① Paragraph ......................     │
+│    ...................................  │
+│                                         │
+│  ② ┌──────── table ────────┐            │
+│    │ Part │ Qty │ Price    │  ← read as a table,
+│    │ ...  │ ... │ ...      │    cell by cell
+│    └───────────────────────┘            │
+│                                         │
+│  ③ ┌──── drawing ────┐                  │
+│    │  ↖ LABEL  30°   │  ← kept as a picture;
+│    └─────────────────┘    its labels are read too
+│     Fig. 3-1 caption                    │
+│                                         │
+│  ④ Paragraph that continues on the      │
+│    next page ...  ──────────────► joined up with page 2
+│                                         │
+│  [page number]                     24   │
+└─────────────────────────────────────────┘
+```
+
+- **Paragraphs** are read in the right order, even in two columns.
+- **Tables** are read as tables, so every value stays in its own row and column.
+- **Drawings and photos** stay as pictures. The words written on them are listed underneath.
+- **Headers, footers and page numbers** are kept apart so they don't land in the middle of a sentence.
+- **A sentence that runs onto the next page** is joined back together, even when a page of drawings sits in between.
+
+### Step 2 and 3: Read, then (optionally) double-check
+
+Each part is cut out of the page and handed to an AI reader, which turns the picture of the text into real text. With **Quick read** off, a second, different reader reads every part again. Where the two disagree, the word goes on the **To check** list so you can compare it with the scan.
+
+```mermaid
+flowchart LR
+    P["A piece of the page"] --> R1["Reader 1"]
+    P --> R2["Reader 2<br/>(only with Quick read off)"]
+    R1 --> S{"Same answer?"}
+    R2 --> S
+    S -- "yes" --> OK["Text"]
+    S -- "no" --> TC["Text, with the word<br/>listed under To check"]
+```
+
+### Editing: nothing is ever lost
+
+What the reader saw is kept, locked, next to your version. Every edit is compared with it, so the app always knows exactly what you changed and can put any piece back.
+
+```mermaid
+flowchart TB
+    O["What the reader saw<br/>(kept, never changed)"] --> CMP{"Compare"}
+    Y["Your version<br/>(what you type)"] --> CMP
+    CMP --> CH["Changes list<br/>Every edit, with an undo"]
+    N["Highlights and notes"] --> PDF
+    CH --> PDF["Save as PDF"]
+    Y --> PDF
+```
+
+- The scan stays on the left. Click text in the middle and, where the app knows its spot, that part of the scan is highlighted so you can check it against the paper.
+- **Changes** lists every edit and every moved block, each with a way to put it back.
+- **History** keeps a time-stamped record of everything you did.
+- **Move block up / down** fixes the order if the app got it wrong.
+
+### Saving a PDF
+
+- **Clean copy:** the corrected text and pictures, ready to share.
+- **Marked-up copy:** the same, but showing what you changed, plus your highlights and notes.
+- Either can have the original scanned pages added at the end.
+
+### Where things are kept
+
+| What | Where |
+|---|---|
+| Your documents | `%LOCALAPPDATA%\Scan Editor\documents` |
+| The reading tools (downloaded once) | `%LOCALAPPDATA%\Scan Editor\engines` |
+| Recent activity, for **Send feedback** | `%LOCALAPPDATA%\Scan Editor\recent.log` |
+
+Nothing is sent anywhere unless you choose **Send feedback** and email the report yourself.
+
 ## For developers
 
 Build instructions for Windows, macOS and Linux, the test setup and the model details are in [desktop/README.md](desktop/README.md).
