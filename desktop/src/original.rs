@@ -177,7 +177,7 @@ mod scan;
 enum Mark {
     Note,
     Red,
-    Replacement(String),
+    Replacement { index: Option<String> },
 }
 
 struct Replacement {
@@ -198,6 +198,7 @@ struct Page {
     digital: bool,
     blend: bool,
     changes: Vec<Replacement>,
+    fallbacks: usize,
     search: Vec<(BoxPx, [f32; 4], String)>,
     occupied: Vec<[f32; 4]>,
     labels: Vec<(BoxPx, String, Mark)>,
@@ -239,6 +240,7 @@ impl Page {
             digital: false,
             blend: false,
             changes: vec![],
+            fallbacks: 0,
             search: vec![],
             occupied: vec![],
             labels: vec![],
@@ -261,6 +263,7 @@ impl Page {
         body: &str,
         mark: Mark,
     ) -> Result<()> {
+        let replacement = matches!(mark, Mark::Replacement { .. });
         let [x, y, w, h] = rect;
         let [a, b] = self.point(x, y);
         let [c, d] = self.point(x + w, y + h);
@@ -309,10 +312,9 @@ impl Page {
                 obj.set("C", vec![1.into(), 0.96.into(), 0.7.into()]);
                 writeln!(ap, "1 0.96 0.7 rg {x} {y} {w} {h} re f 0.14 0.12 0.05 rg")?;
             }
-            // PDFium does not index FreeText. On digital pages the source
-            // word is still printed, so index the replacement at the note.
-            if self.digital
-                && let Mark::Replacement(value) = mark
+            // PDFium does not index FreeText. Index the new wording here
+            // when there is no searchable scan word to carry it.
+            if let Mark::Replacement { index: Some(value) } = mark
                 && !value.is_empty()
                 && let Some(start) = body.rfind(&value)
             {
@@ -339,6 +341,7 @@ impl Page {
         );
         obj.set("AP", dictionary! {"N"=>appearance});
         self.annots.push(pdf.add_object(obj).into());
+        self.fallbacks += usize::from(replacement);
         Ok(())
     }
     fn finish(self, pdf: &mut Document, font: &Font) -> Result<()> {
@@ -536,6 +539,79 @@ impl Page {
         self.occupied.push(rect);
         rect
     }
+    // Assign each change to one page, even when the locator returned
+    // no words or a joined paragraph continues on the following page.
+    fn plan_changes(&mut self, doc: &Doc, u: &Unit, page: usize, edits: &[crate::doc::Edit]) {
+        for e in edits.iter().filter(|e| !e.fix) {
+            let marked = u
+                .words
+                .iter()
+                .filter(|w| touches(&w.range, &e.old))
+                .collect::<Vec<_>>();
+            let nearest = marked.first().copied().or_else(|| {
+                u.words.iter().min_by_key(|w| {
+                    e.old
+                        .start
+                        .abs_diff(w.range.start)
+                        .min(e.old.start.abs_diff(w.range.end))
+                })
+            });
+            if nearest.map_or(u.page, |w| w.page) != page {
+                continue;
+            }
+            let value = u.text[e.new.clone()].trim();
+            let old = u.original[e.old.clone()].trim();
+            let description = if old.is_empty() {
+                format!("Insert “{value}”")
+            } else if value.is_empty() {
+                format!("Delete “{old}”")
+            } else {
+                format!("“{old}” → “{value}”")
+            };
+            let note = match u.cell {
+                Some((row, col)) => format!("{} — {description}", cell_name(doc, u, row, col)),
+                None => description,
+            };
+            let anchor = nearest.map(|w| w.rect).or(u.bbox);
+            if let (Some(first), Some(last)) = (marked.first(), marked.last()) {
+                let [_, y, _, h] = first.rect;
+                let one_line = marked.iter().all(|w| {
+                    w.page == page && w.exact && w.rect[1] < y + h && y < w.rect[1] + w.rect[3]
+                }) && marked
+                    .windows(2)
+                    .all(|pair| pair[0].rect[0] < pair[1].rect[0]);
+                let range = first.range.start..last.range.end;
+                if one_line && range.start <= e.old.start && e.old.end <= range.end {
+                    let rect = union(first.rect, last.rect);
+                    let replacement = u.text[Unit::current_range(range.clone(), edits)].trim();
+                    let original = &u.original[range];
+                    if original != replacement && !self.changes.iter().any(|c| c.rect == rect) {
+                        self.changes.push(Replacement {
+                            rect,
+                            old: original.into(),
+                            new: replacement.into(),
+                            note,
+                            applied: false,
+                        });
+                        continue;
+                    }
+                }
+            }
+            let indexed = !self.digital
+                && u.words
+                    .iter()
+                    .any(|w| w.page == page && w.range.start <= e.old.start);
+            let mark = Mark::Replacement {
+                index: (!indexed).then(|| value.to_owned()),
+            };
+            if let Some(rect) = anchor {
+                self.labels.push((rect, note, mark));
+            } else {
+                self.margin_notes.push((note, mark));
+            }
+        }
+    }
+
     fn unit(
         &mut self,
         pdf: &mut Document,
@@ -544,26 +620,14 @@ impl Page {
         u: &Unit,
         page: usize,
     ) -> Result<()> {
+        let edits = u.edits();
+        if self.blend {
+            self.plan_changes(doc, u, page, &edits);
+        }
         let words: Vec<_> = u.words.iter().filter(|w| w.page == page).collect();
         if words.is_empty() {
-            if self.blend && u.page == page && u.words.is_empty() {
-                for edit in u.edits().into_iter().filter(|e| !e.fix) {
-                    let change = format!(
-                        "“{}” → “{}”",
-                        u.original[edit.old].trim(),
-                        u.text[edit.new.clone()].trim()
-                    );
-                    let label = match u.cell {
-                        Some((r, c)) => format!("{} — {change}", cell_name(doc, u, r, c)),
-                        None => change,
-                    };
-                    self.margin_notes
-                        .push((label, Mark::Replacement(u.text[edit.new].trim().into())));
-                }
-            }
             return Ok(());
         }
-        let edits = u.edits();
         if !self.digital {
             let mut search = edits.clone();
             if self.blend {
@@ -613,7 +677,8 @@ impl Page {
                 self.search.push((r, r.map(|n| n as f32), text));
             }
         }
-        for e in edits.iter().filter(|e| !e.fix) {
+        let red = !self.blend;
+        for e in edits.iter().filter(|e| red && !e.fix) {
             let mut marked: Vec<_> = words
                 .iter()
                 .copied()
@@ -638,41 +703,6 @@ impl Page {
             let old = u.original[e.old.clone()].trim();
             let exact = marked.iter().all(|w| w.exact);
             let anchor = marked[0].rect;
-            if self.blend {
-                let description = if insertion {
-                    format!(
-                        "Insert “{value}” near “{}”",
-                        &u.original[marked[0].range.clone()]
-                    )
-                } else if value.is_empty() {
-                    format!("Delete “{old}”")
-                } else {
-                    format!("“{old}” → “{value}”")
-                };
-                let note = if let Some((row, col)) = u.cell {
-                    format!("{} — {description}", cell_name(doc, u, row, col))
-                } else {
-                    description
-                };
-                if !exact || insertion || marked.len() != 1 {
-                    self.margin_notes.push((note, Mark::Replacement(value)));
-                    continue;
-                }
-                let range = marked[0].range.clone();
-                let new_range = Unit::current_range(range.clone(), &edits);
-                let original = &u.original[range];
-                let replacement = u.text[new_range].trim();
-                if !self.changes.iter().any(|c| c.rect == anchor) {
-                    self.changes.push(Replacement {
-                        rect: anchor,
-                        old: original.into(),
-                        new: replacement.into(),
-                        note,
-                        applied: false,
-                    });
-                }
-                continue;
-            }
             writeln!(self.content, "0.82 0.04 0.10 RG 0.82 0.04 0.10 rg")?;
             let cell_label = if u.cell.is_some() && exact && !value.is_empty() {
                 self.cell_label(anchor)
@@ -759,14 +789,32 @@ impl Page {
 }
 
 pub fn export(doc: &Doc, dir: &Path, dest: &Path) -> Result<()> {
-    save(doc, dir, dest, true)
+    save(doc, dir, dest, true).map(|_| ())
 }
 
 pub fn export_red(doc: &Doc, dir: &Path, dest: &Path) -> Result<()> {
-    save(doc, dir, dest, false)
+    save(doc, dir, dest, false).map(|_| ())
 }
 
-fn save(doc: &Doc, dir: &Path, dest: &Path, blend: bool) -> Result<()> {
+#[derive(Debug, Default, PartialEq)]
+struct Counts {
+    applied: usize,
+    notes: usize,
+}
+
+fn save(doc: &Doc, dir: &Path, dest: &Path, blend: bool) -> Result<Counts> {
+    let mut counts = Counts::default();
+    let mut expected = 0;
+    let mut fixes = 0;
+    if blend {
+        for edit in doc.units.iter().flat_map(Unit::edits) {
+            if edit.fix {
+                fixes += 1;
+            } else {
+                expected += 1;
+            }
+        }
+    }
     let mut pdf = background(doc, dir)?;
     let mut updated = doc.clone();
     let path = dir.join("original.pdf");
@@ -805,7 +853,7 @@ fn save(doc: &Doc, dir: &Path, dest: &Path, blend: bool) -> Result<()> {
         });
         let printed = page.occupied.len();
         for u in &doc.units {
-            if u.figure.is_none() {
+            if u.figure.is_none() || blend && u.text != u.original {
                 page.unit(&mut pdf, &mut font, doc, u, i)?;
             }
         }
@@ -816,8 +864,16 @@ fn save(doc: &Doc, dir: &Path, dest: &Path, blend: bool) -> Result<()> {
                 scan::replace(&mut pdf, &mut page, doc, i, text.scan.take(), &png)?;
             }
             for c in page.changes.drain(..) {
-                if !c.applied {
-                    page.labels.push((c.rect, c.note, Mark::Replacement(c.new)));
+                if c.applied {
+                    counts.applied += 1;
+                } else {
+                    page.labels.push((
+                        c.rect,
+                        c.note,
+                        Mark::Replacement {
+                            index: page.digital.then_some(c.new),
+                        },
+                    ));
                 }
             }
         }
@@ -831,14 +887,28 @@ fn save(doc: &Doc, dir: &Path, dest: &Path, blend: bool) -> Result<()> {
         }
         page.write_labels(&mut pdf, &mut font, &png, printed)?;
         page.write_margin_notes(&mut pdf, &mut font)?;
+        counts.notes += page.fallbacks;
         page.finish(&mut pdf, &font)?;
+    }
+    if blend {
+        let message = format!(
+            "PDF export: changes={expected}, applied={}, fallback_notes={}, reading_fixes={fixes}",
+            counts.applied, counts.notes
+        );
+        crate::diagnostics::log(&message);
+        #[cfg(test)]
+        eprintln!("{message}");
+        ensure!(
+            counts.applied + counts.notes == expected,
+            "A change could not be placed. No PDF was saved."
+        );
     }
     font.embed(&mut pdf)?;
     pdf.prune_objects();
     let mut tmp = tempfile::NamedTempFile::new_in(dest.parent().context("Choose a folder")?)?;
     pdf.save_to(&mut tmp)?;
     tmp.persist(dest)?;
-    Ok(())
+    Ok(counts)
 }
 
 #[cfg(test)]

@@ -226,27 +226,48 @@ fn paint(im: &mut RgbImage, samples: &[Sample], change: &Replacement) -> Option<
     };
     (tightest..=pitch)
         .rev()
-        .find_map(|step| try_paint(im, samples, target, &change.new, step))
+        .find_map(|step| try_paint(im, samples, target, change, step))
 }
 
 fn try_paint(
     im: &mut RgbImage,
     samples: &[Sample],
     target: &Sample,
-    new: &str,
+    change: &Replacement,
     pitch: i32,
 ) -> Option<BoxPx> {
     let start = target.glyphs[0].x;
     let color = target.glyphs[0].dots[0].2;
     let mut stamp = vec![];
+    let new = &change.new;
     let count = new.chars().count();
+    // Replacing a space by punctuation should not move either word.
+    let mut glyphs = target.glyphs.iter();
+    let slots = change
+        .old
+        .chars()
+        .map(|c| {
+            if c.is_whitespace() {
+                None
+            } else {
+                glyphs.next().map(|g| g.x)
+            }
+        })
+        .collect::<Vec<_>>();
     let mut last = None;
     for (i, ch) in new.chars().enumerate() {
         if ch == ' ' {
             continue;
         }
-        let x = if count == target.glyphs.len() {
-            target.glyphs[i].x
+        let x = if count == slots.len() {
+            match slots[i] {
+                Some(x) => x,
+                None => {
+                    let left = slots[i.checked_sub(1)?]?;
+                    let right = slots.get(i + 1).copied().flatten()?;
+                    (left + right) / 2
+                }
+            }
         } else {
             start + i as i32 * pitch
         };
@@ -320,6 +341,10 @@ fn try_paint(
                 return None;
             }
         }
+    }
+    // A mislabeled donor must not turn a replacement into a no-op.
+    if stamp.len() == old.len() && stamp.iter().all(|&(x, y, p)| im[(x as u32, y as u32)] == p) {
+        return None;
     }
     // Only change old ink pixels. Borrow paper from just above or below
     // the line so the texture between letters survives.
@@ -414,6 +439,16 @@ pub(super) fn replace(
             }
         }
     }
+    // Read a phrase as one strip, but only if every source glyph can
+    // be separated and there is no other ink between the words.
+    for change in &page.changes {
+        if change.old.split_whitespace().count() > 1 {
+            let letters = change.old.split_whitespace().collect::<String>();
+            if let Some(source) = sample(&scan, change.rect, &letters) {
+                samples.push(source);
+            }
+        }
+    }
     // Measure skew across the line. A rounded letter can extend a pixel
     // below its neighbour even on perfectly straight type.
     for i in 0..samples.len() {
@@ -454,26 +489,40 @@ pub(super) fn replace(
         return Ok(());
     }
     let im = scan.pixels;
-    let data = if binary {
-        let stride = im.width().div_ceil(8) as usize;
-        let mut packed = vec![0; stride * im.height() as usize];
-        for (x, y, p) in im.enumerate_pixels() {
-            if !ink(*p) {
-                packed[y as usize * stride + x as usize / 8] |= 128 >> (x % 8);
-            }
-        }
-        packed
-    } else if gray {
-        im.pixels().map(|p| p[0]).collect()
-    } else {
-        im.into_raw()
-    };
     for key in [b"Filter".as_slice(), b"DecodeParms", b"Decode"] {
         dict.remove(key);
     }
     dict.set("ColorSpace", if gray { "DeviceGray" } else { "DeviceRGB" });
     dict.set("BitsPerComponent", if binary { 1 } else { 8 });
-    objects.set(name, stream(pdf, dict, data));
+    let image = if binary {
+        // Hayro has applied K, BlackIs1 and Decode. Write the resulting
+        // black and white pixels in G4 with the PDF default polarity.
+        let mut encoder = fax::encoder::Encoder::new(fax::VecWriter::new());
+        for row in im.rows() {
+            let pels = row.map(|p| {
+                if ink(*p) {
+                    fax::Color::Black
+                } else {
+                    fax::Color::White
+                }
+            });
+            encoder.encode_line(pels, im.width())?;
+        }
+        dict.set("Filter", "CCITTFaxDecode");
+        dict.set(
+            "DecodeParms",
+            dictionary! {"Columns"=>im.width(),"Rows"=>im.height(),"K"=>-1},
+        );
+        pdf.add_object(Stream::new(dict, encoder.finish()?.finish()))
+    } else {
+        let data = if gray {
+            im.pixels().map(|p| p[0]).collect()
+        } else {
+            im.into_raw()
+        };
+        stream(pdf, dict, data)
+    };
+    objects.set(name, image);
     resources.set("XObject", objects);
     pdf.get_dictionary_mut(page.id)?.set("Resources", resources);
     Ok(())

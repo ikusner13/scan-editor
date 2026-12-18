@@ -19,6 +19,7 @@ base64 = "0.22"
 sha2 = "0.10"
 zip = { version = "6", default-features = false, features = ["deflate"] }
 flate2 = "1"
+fax = "0.3"
 tar = "0.4"
 regex = "1"
 similar = "2"

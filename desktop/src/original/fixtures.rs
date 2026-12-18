@@ -644,3 +644,183 @@ fn unavailable_subset_glyph_uses_a_searchable_fallback() -> Result<()> {
     assert!(String::from_utf8_lossy(&out.get_page_content(id)).contains("/ScanHelvetica"));
     Ok(())
 }
+
+// Full-resolution G4 image, no Rows or BlackIs1, and PDFium-style hidden TJ runs.
+#[test]
+fn ccitt_report() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    let src = dir.join("original.pdf");
+    std::fs::write(&src, include_bytes!("../../tests/report.pdf"))?;
+    let im = crate::import::images(&src)?.remove(0).into_rgba8();
+    im.save(dir.join("0.png"))?;
+    let original =
+        "Speed 500 ft/sec at  sixty feet Height 150 nm above the base Test mock up models at 60 ft";
+    let mut doc = Doc {
+        pages: 1,
+        units: vec![Unit {
+            original: original.into(),
+            text: original.into(),
+            bbox: Some([120, 180, 1420, 1120]),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    doc.locate(0, im.width(), im.height(), im.as_raw());
+    for (old, new) in [("500", "600"), ("150", "160"), ("mock up", "mock-up")] {
+        doc.edit(0, doc.units[0].text.replace(old, new), false);
+    }
+    doc.save(dir)?;
+    let doc = Doc::load(dir)?;
+    let out = run(dir, Document::load(&src)?, &doc, "ccitt-report", Original)?;
+    let page = out.get_pages()[&1];
+    let text = out.extract_text(&[1])?;
+    assert!(!text.contains("500") && !text.contains("150"), "{text}");
+    for word in ["600", "160", "mock-up"] {
+        assert_eq!(text.matches(word).count(), 1, "{text}");
+    }
+    assert!(out.get_page_annotations(page)?.is_empty());
+    let after = crate::import::images(&dir.join("out.pdf"))?
+        .remove(0)
+        .into_rgba8();
+    let boxes = [
+        (290..350, 208..251),
+        (310..370, 1077..1121),
+        (350..370, 1208..1255),
+    ];
+    let mut changed = [false; 3];
+    for (x, y, p) in im.enumerate_pixels() {
+        if *p != after[(x, y)] {
+            let at = boxes
+                .iter()
+                .position(|(xs, ys)| xs.contains(&x) && ys.contains(&y));
+            assert!(at.is_some(), "Unexpected change at {x} {y}");
+            changed[at.unwrap()] = true;
+        }
+    }
+    assert!(changed.into_iter().all(|v| v));
+    assert_g4(&out)?;
+    Ok(())
+}
+
+fn assert_g4(out: &Document) -> Result<()> {
+    let page = out.get_dictionary(out.get_pages()[&1])?;
+    let resources = out.get_dict_in_dict(page, b"Resources")?;
+    let objects = out.get_dict_in_dict(resources, b"XObject")?;
+    let image = &objects.get_deref(b"FXX1", out)?.as_stream()?.dict;
+    assert_eq!(image.get(b"BitsPerComponent")?.as_i64()?, 1);
+    assert_eq!(image.get(b"Filter")?.as_name()?, b"CCITTFaxDecode");
+    assert_eq!(
+        image.get(b"DecodeParms")?.as_dict()?.get(b"K")?.as_i64()?,
+        -1
+    );
+    Ok(())
+}
+
+#[test]
+fn ccitt_group_three() -> Result<()> {
+    for (name, data) in [
+        ("g3", include_bytes!("../../tests/g3.pdf").as_slice()),
+        (
+            "g3-mixed",
+            include_bytes!("../../tests/g3-mixed.pdf").as_slice(),
+        ),
+    ] {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        let src = dir.join("original.pdf");
+        std::fs::write(&src, data)?;
+        let im = crate::import::images(&src)?.remove(0).into_rgba8();
+        im.save(dir.join("0.png"))?;
+        let mut doc = Doc {
+            pages: 1,
+            units: vec![Unit {
+                original: "Run 500 at 60".into(),
+                text: "Run 600 at 60".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        doc.locate(0, im.width(), im.height(), im.as_raw());
+        let out = run(dir, Document::load(&src)?, &doc, name, Original)?;
+        let page = out.get_pages()[&1];
+        assert_g4(&out)?;
+        let after = crate::import::images(&dir.join("out.pdf"))?
+            .remove(0)
+            .into_rgba8();
+        let mut changed = false;
+        for (x, y, p) in im.enumerate_pixels() {
+            if *p != after[(x, y)] {
+                assert!(
+                    (150..210).contains(&x) && (42..90).contains(&y),
+                    "{name}: {x} {y}"
+                );
+                changed = true;
+            }
+        }
+        assert!(changed, "{name}");
+        assert!(out.get_page_annotations(page)?.is_empty(), "{name}");
+        assert!(out.extract_text(&[1])?.contains("600"));
+    }
+    Ok(())
+}
+
+#[test]
+fn ccitt_unavailable_bitmap_and_missing_positions_are_counted() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    let src = dir.join("original.pdf");
+    let mut pdf = Document::load_mem(include_bytes!("../../tests/g3.pdf"))?;
+    let page = pdf.get_pages()[&1];
+    // A second use of the same image makes changing the underlying bitmap unsafe.
+    pdf.add_page_contents(page, b"\nq 20 0 0 5 0 0 cm /FXX1 Do Q\n".to_vec())?;
+    pdf.save(&src)?;
+    let im = crate::import::images(&src)?.remove(0).into_rgba8();
+    im.save(dir.join("0.png"))?;
+    let mut doc = Doc {
+        pages: 1,
+        units: vec![Unit {
+            original: "Run 500 at 60".into(),
+            text: "Run 600 at 60".into(),
+            bbox: Some([55, 35, 290, 60]),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    doc.locate(0, im.width(), im.height(), im.as_raw());
+    let w = doc.units[0]
+        .words
+        .iter()
+        .find(|w| w.range == (4..7))
+        .unwrap();
+    assert!(w.exact);
+    let [x, y, w, h] = w.rect.map(|v| v as f32 * 72. / 200.);
+    let out = run(dir, pdf, &doc, "ccitt-fallback", Original)?;
+    let notes = out.get_page_annotations(out.get_pages()[&1])?;
+    assert_eq!(notes.len(), 1);
+    assert!(lopdf::decode_text_string(notes[0].get(b"Contents")?)?.contains("600"));
+    let rect = notes[0].get(b"Rect")?.as_array()?;
+    let page_h = im.height() as f32 * 72. / 200.;
+    assert!(rect[0].as_float()? < x + w && rect[2].as_float()? > x);
+    assert!(rect[1].as_float()? <= page_h - y + h && rect[3].as_float()? >= page_h - y - h - h);
+    // Leave a hole at the edit, then remove all coordinates. The old
+    // exporter skipped the edit entirely when only that word was missing.
+    let all = doc.units[0].words.clone();
+    let mut gap = all.clone();
+    gap.retain(|w| w.range != (4..7));
+    for positions in [all, gap, vec![]] {
+        doc.units[0].words = positions;
+        let dest = dir.join("test.pdf");
+        assert_eq!(
+            save(&doc, dir, &dest, true)?,
+            Counts {
+                applied: 0,
+                notes: 1
+            }
+        );
+        let out = Document::load(dest)?;
+        assert_eq!(out.get_page_annotations(out.get_pages()[&1])?.len(), 1);
+        assert!(out.extract_text(&[1])?.contains("600"));
+    }
+    Ok(())
+}
