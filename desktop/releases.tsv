@@ -1,0 +1,7 @@
+b8fc9481304339d3cc5f65765c15a586ac23685a889e7f1c0d72a2e3218240b4	https://github.com/ggml-org/llama.cpp/releases/download/b13435/llama-b13435-bin-macos-arm64.tar.gz
+9a892f7a3741e116fcdb0ab6f1de3cf72ece97fb143572b575ca48fe7840c40a	https://github.com/ggml-org/llama.cpp/releases/download/b13435/llama-b13435-bin-ubuntu-arm64.tar.gz
+019514439e3397a7c83686c3529132bfe75787e6fd9893214a1416b84763f045	https://github.com/ggml-org/llama.cpp/releases/download/b13435/llama-b13435-bin-ubuntu-x64.tar.gz
+0d8731086664c9c93d9008b5652a0c817513252336f4433da2f58c6c3a4d548c	https://github.com/ggml-org/llama.cpp/releases/download/b13435/llama-b13435-bin-win-cpu-arm64.zip
+370cb8d2d0c1735a5fb83eec6d4a6916f39566b9fbb864baee9f0d409b47189c	https://github.com/ggml-org/llama.cpp/releases/download/b13435/llama-b13435-bin-win-cpu-x64.zip
+b8fa762e2f71820b6a65097eb5a9cdef511e2dc034b1e46863fc2bdb7da24d2d	https://github.com/ggml-org/llama.cpp/releases/download/b13435/llama-b13435-bin-win-vulkan-arm64.zip
+3944d9c22ea564b768eff65086dd701686912b9d4c4f88306dff6fe9c35fffc4	https://github.com/ggml-org/llama.cpp/releases/download/b13435/llama-b13435-bin-win-vulkan-x64.zip
