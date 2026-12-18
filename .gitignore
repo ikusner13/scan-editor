@@ -1,0 +1,6 @@
+.venv/
+.runs/
+data/
+bin/
+samples/.*
+__pycache__/
