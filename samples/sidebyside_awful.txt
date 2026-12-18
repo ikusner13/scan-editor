@@ -1,0 +1,13 @@
+Fixture Schedule
+Kitchen faucet Model K-596 1
+Bath faucet Model B-210 2
+Toilet Model T-12 2
+Water heater 50 gal gas 1
+Notes: The owner supplies the kitchen faucet. All other fixtures are ordered by us and
+delivered on April 2.
+Substitutions need written approval before ordering.
+Room Finish
+Floor Walls
+Kitchen Tile Paint
+Bath Tile Tile
+Basement Sealed slab Paint

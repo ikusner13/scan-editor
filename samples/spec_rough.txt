@@ -1,0 +1,19 @@
+Section 22 13 16 - Sanitary Waste Piping
+1.1 SCOPE. Furnish and install sanitary drain, waste and vent piping inside the building to a
+point 5 ft outside the foundation wall.
+1.2 STANDARDS. PVC pipe shall conform to ASTM D2665. Solvent cement shall conform to
+ASTM D2564.1
+1.3 SLOPE. Horizontal drains 3 in and smaller: 1/4 in per ft minimum. Drains 4 in and larger:
+1/8 in per ft minimum, 1/4 in per ft preferred.
+1.4 TESTING. Fill the system with water to 10 ft above the highest fitting and hold for 15 min
+with no drop in level. Air test alternate: 5 psi ± 0.5 psi for 15 min.
+1.5 FLOW. Size drains for the design flow from the formula below, with n = 0.009 for PVC.
+1.6 TEMPERATURE. Do not install or test PVC below 40 °F. Protect pipe from direct sun when
+stored longer than 30 days.
+Nominal size Outside diameter Hanger spacing
+Ø (in) Tolerance (in)
+2 in 2.375 ± 0.006 4 ft
+3 in 3.500 ± 0.008 4 ft
+4 in 4.500 ± 0.009 4 ft
+6 in 6.625 ± 0.011 4 ft
+1 Use primer per ASTM F656 on all joints 4 in and larger.
