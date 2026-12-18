@@ -13,19 +13,58 @@ def literal(value: str) -> str:
     return "\n".join("    " + line for line in value.splitlines())
 
 
+def telemetry(lines: str) -> str:
+    rows = []
+    for line in lines.splitlines():
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(item, dict):
+            continue
+        stamp = item.pop("utc", "")
+        event = item.pop("event", "")
+        if event == "region":
+            reader = "checker" if item.get("checker") else "primary"
+            image = item.get("image_ms")
+            detail = (
+                f"page {item.get('page')}, region {item.get('region')}, "
+                f"{reader} {item.get('build')}, prompt {item.get('prompt_ms')} ms"
+            )
+            if image is not None:
+                detail += f" (includes {image} ms image encoding)"
+            detail += f", generated {item.get('predicted_n')} tokens in {item.get('predicted_ms')} ms"
+        elif event == "step":
+            detail = f"{item.get('step')} took {item.get('ms')} ms"
+        else:
+            detail = ", ".join(
+                f"{key}={json.dumps(value, ensure_ascii=False)}"
+                for key, value in item.items() if key != "read"
+            )
+        rows.append(f"{stamp} {event} {detail}")
+    return literal("\n".join(rows) or "No recent activity.")
+
+
 def report(path: Path) -> Path:
     folder = path.resolve().with_suffix("")
     with ZipFile(path) as archive:
         info = json.loads(archive.read("feedback.json"))
-        parts = [
-            "# Scan Editor feedback",
+        parts = ["# Scan Editor feedback"]
+        if "summary.txt" in archive.namelist():
+            parts.extend(["## Performance summary", literal(archive.read("summary.txt").decode())])
+        parts.extend([
             "## What happened",
             literal(info["message"] or "(No message)"),
             "## Category",
             literal(info["category"]),
             "## Location",
             literal(info["location"]),
-        ]
+        ])
+        if "telemetry.jsonl" in archive.namelist():
+            parts.extend([
+                "## Reading performance and errors",
+                telemetry(archive.read("telemetry.jsonl").decode()),
+            ])
         folder.mkdir(mode=0o700)
         for name, title in [("region.png", "Selected region"), ("page.png", "Scan")]:
             if name in archive.namelist():

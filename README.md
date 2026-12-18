@@ -2,7 +2,9 @@
 
 Turn a scanned document into text you can edit, keep track of every change, and save it as a PDF. Everything runs on your own computer. Your documents are never uploaded anywhere.
 
-If something goes wrong, click **Send feedback**, choose what to include, click **Save report**, then email the ZIP on your Desktop to Ian.
+If reading is slow or something goes wrong, choose **Send feedback**. Review the preview, then click **Save report**. The app selects the ZIP on your Desktop and opens an email draft with the summary. Enter Ian’s address, attach the ZIP and send it. If no email app opens, paste the copied summary into your usual email service.
+
+Scan Editor keeps a small record on this computer of the hardware, power settings, reading times and errors. Every report includes it. The record contains no scan images, document text or filenames. You can choose to include the scan or text separately. Scan Editor never sends a report automatically.
 
 ## Download (Windows)
 

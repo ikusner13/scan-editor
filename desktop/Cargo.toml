@@ -12,6 +12,7 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e81
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+percent-encoding = "2"
 image = { version = "0.25", default-features = false, features = ["png","jpeg"] }
 ureq = { version = "3", features = ["json"] }
 base64 = "0.22"
@@ -34,5 +35,5 @@ ttf-parser = "0.25"
 ort = "=2.0.0-rc.15"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Power", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Power", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 libloading = "0.8"

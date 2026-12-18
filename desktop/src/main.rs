@@ -15,6 +15,7 @@ mod power;
 mod sample;
 mod setup;
 mod state;
+mod telemetry;
 mod training;
 mod ui;
 use state::State;
@@ -33,6 +34,11 @@ fn main() {
             ("feedback-saved", |s| {
                 sample::feedback(s);
                 feedback::save(s)
+            }),
+            ("feedback-no-mail", |s| {
+                sample::feedback(s);
+                feedback::save(s);
+                s.feedback.as_mut().unwrap().mail_notice = Some(feedback::COPIED)
             }),
             ("invoice", sample::editor),
             ("diagram", sample::diagram),

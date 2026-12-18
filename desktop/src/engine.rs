@@ -91,8 +91,9 @@ fn install(root: &Path, line: &str, archive: &Path) -> Result<PathBuf> {
     executable(&dir).context("Could not install llama-server")
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Build {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Build {
     Vulkan,
     Cpu,
     Default,
@@ -210,6 +211,7 @@ impl Engines {
     pub fn read(
         &self,
         checker: bool,
+        read: Option<&crate::telemetry::Read>,
         pages: &[(crate::layout::Region, DynamicImage)],
         progress: &dyn Fn(crate::state::Progress),
     ) -> Result<Vec<String>> {
@@ -263,7 +265,21 @@ impl Engines {
                         ));
                         let instruction = instruction(&region.kind, checker);
                         let short = checker && region.kind != "page" && region.kind != "table";
-                        match server.ask(image, instruction, short) {
+                        let ask = |server: &mut Server| {
+                            server.ask(image, instruction, short, |timings, image_ms| {
+                                if let Some(read) = read {
+                                    read.region(
+                                        checker,
+                                        *build,
+                                        region.page + 1,
+                                        i + 1,
+                                        timings,
+                                        image_ms,
+                                    );
+                                }
+                            })
+                        };
+                        match ask(&mut server) {
                             Ok(answer) => Ok(answer),
                             Err(e)
                                 if checker
@@ -274,9 +290,12 @@ impl Engines {
                             {
                                 // A failed multimodal slot can poison subsequent reads.
                                 // Release the process before retrying this crop on a clean slot.
+                                if let Some(read) = read {
+                                    read.failed(checker, *build, &e);
+                                }
                                 server.stop();
                                 server = start()?;
-                                server.ask(image, instruction, short)
+                                ask(&mut server)
                             }
                             Err(e) => Err(e),
                         }
@@ -285,10 +304,20 @@ impl Engines {
             };
             match run() {
                 Ok(p) => {
+                    if let Some(read) = read {
+                        read.served(checker, *build);
+                    }
                     build.log(reader, "completed");
                     return Ok(p);
                 }
-                Err(e) => errors.push(format!("{}: {e:#}", path.display())),
+                Err(e) => {
+                    if let Some(read) = read
+                        && !self.cancel.load(Ordering::Relaxed)
+                    {
+                        read.failed(checker, *build, &e);
+                    }
+                    errors.push(format!("{}: {e:#}", path.display()));
+                }
             }
         }
         bail!("{}", errors.join("\n"))
@@ -300,6 +329,8 @@ struct Server {
     url: String,
     key: String,
     client: ureq::Agent,
+    requests: usize,
+    image: std::sync::mpsc::Receiver<(usize, f64)>,
 }
 impl Drop for Server {
     fn drop(&mut self) {
@@ -332,10 +363,15 @@ impl Server {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x08000000);
         }
-        let child = cmd
+        let mut child = cmd
+            .env_remove("LLAMA_ARG_LOG_FILE")
             .args(build.args())
             .args([
                 "--offline",
+                "--log-jsonl",
+                "--log-timestamps",
+                "-lv",
+                "4",
                 "-np",
                 "1",
                 "-c",
@@ -352,9 +388,12 @@ impl Server {
             .arg(model)
             .arg("--mmproj")
             .arg(proj)
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
+        let stdout = child.stdout.take().unwrap();
+        let (tx, image) = std::sync::mpsc::channel();
+        thread::spawn(move || crate::telemetry::image_times(stdout, tx));
         let child = Arc::new(std::sync::Mutex::new(child));
         let weak = Arc::downgrade(&child);
         thread::spawn(move || {
@@ -369,6 +408,8 @@ impl Server {
             }
         });
         let s = Self {
+            requests: 0,
+            image,
             child,
             url: format!("http://127.0.0.1:{port}"),
             key,
@@ -389,7 +430,13 @@ impl Server {
             thread::sleep(Duration::from_millis(100));
         }
     }
-    fn ask(&self, im: &DynamicImage, prompt: &str, short: bool) -> Result<String> {
+    fn ask(
+        &mut self,
+        im: &DynamicImage,
+        prompt: &str,
+        short: bool,
+        record: impl FnOnce(&Value, Option<f64>),
+    ) -> Result<String> {
         let mut png = Cursor::new(Vec::new());
         im.write_to(&mut png, image::ImageFormat::Png)?;
         let url = format!(
@@ -397,6 +444,7 @@ impl Server {
             STANDARD.encode(png.into_inner())
         );
         let body = json!({"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":url}},{"type":"text","text":prompt}]}],"temperature":0,"cache_prompt":false,"max_tokens":if short {1024} else {4096}});
+        self.requests += 1;
         let result: Value = self
             .client
             .post(format!("{}/v1/chat/completions", self.url))
@@ -404,6 +452,12 @@ impl Server {
             .send_json(body)?
             .body_mut()
             .read_json()?;
+        // One image per request. A late trace must not be charged to the next crop.
+        let image_ms = self
+            .image
+            .try_iter()
+            .find_map(|(i, ms)| (i == self.requests).then_some(ms));
+        record(&result["timings"], image_ms);
         let choice = &result["choices"][0];
         if short && choice["finish_reason"] == "length" {
             // A looping checker is no evidence of agreement. Flag the whole crop.

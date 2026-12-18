@@ -1020,30 +1020,33 @@ fn feedback(s: &State, f: &crate::feedback::Form) -> El {
     use crate::feedback::CATEGORIES;
     let close = |s: &mut State| s.feedback = None;
     if let Some(path) = f.saved.clone() {
-        return screen(
-            panel("Saved to Desktop — email it to Ian")
-                .child(label(path.file_name().unwrap().to_string_lossy()).wrap())
-                .child(label(
-                    "Attach this ZIP to your email. Nothing was uploaded.",
-                ))
-                .child(
-                    row()
-                        .gap(12.)
-                        .child(button("folder", "Open folder", true, move |s| {
-                            if let Err(e) = State::open_folder(&path) {
-                                crate::diagnostics::log(&crate::diagnostics::error(
-                                    &Job::Folder(path.clone()),
-                                    &e.to_string(),
-                                ));
-                                s.feedback.as_mut().unwrap().error = Some(
-                                    "Couldn’t open the folder. Look on your Desktop for the ZIP.",
-                                );
-                            }
-                        }))
-                        .child(button("done", "Done", false, close)),
-                )
-                .child(label(f.error.unwrap_or(""))),
+        let mut saved = panel("Report saved to Desktop")
+            .child(label(path.file_name().unwrap().to_string_lossy()).wrap())
+            .child(label(
+                "Attach the report from your Desktop and send it to Ian.",
+            ));
+        if let Some(notice) = f.mail_notice {
+            saved = saved.child(label(notice).wrap());
+        }
+        saved = saved.child(
+            row()
+                .gap(12.)
+                .child(button("folder", "Open folder", true, move |s| {
+                    if let Err(e) = State::open_folder(&path) {
+                        crate::diagnostics::log(&crate::diagnostics::error(
+                            &Job::Folder(path.clone()),
+                            &e.to_string(),
+                        ));
+                        s.feedback.as_mut().unwrap().error =
+                            Some("Couldn’t open the folder. Look on your Desktop for the ZIP.");
+                    }
+                }))
+                .child(button("done", "Done", false, close)),
         );
+        if let Some(error) = f.error {
+            saved = saved.child(label(error).wrap());
+        }
+        return screen(saved);
     }
     let question = "What went wrong or what would help?";
     let mut form = col()
@@ -1051,8 +1054,8 @@ fn feedback(s: &State, f: &crate::feedback::Form) -> El {
         .gap(12.)
         .child(heading("Send feedback"))
         .child(label(
-            "Nothing is uploaded by the app. Your Desktop may sync to the cloud.",
-        ))
+            "Save a ZIP and open an email draft. You decide whether to send it. Your Desktop may sync the ZIP to the cloud.",
+        ).wrap())
         .child(text(question).font(type_::TITLE).color(c(INK)))
         .child(
             text_input(&f.message, type_::BODY)
@@ -1113,7 +1116,7 @@ fn feedback(s: &State, f: &crate::feedback::Form) -> El {
     form = form
         .child(checkbox(
             "include-tech",
-            "Technical details",
+            "Extra troubleshooting details",
             f.technical,
             |s| {
                 let f = s.feedback.as_mut().unwrap();
@@ -1121,7 +1124,7 @@ fn feedback(s: &State, f: &crate::feedback::Form) -> El {
             },
         ))
         .child(label(
-            "App, computer, reading tools, recent activity and errors.",
+            "Includes the reading tool versions and recent app activity.",
         ));
     if let Some(e) = f.error {
         form = form.child(label(e).wrap());
@@ -1129,12 +1132,10 @@ fn feedback(s: &State, f: &crate::feedback::Form) -> El {
     form = form.child(
         row()
             .gap(10.)
-            .child(button(
-                "save-report",
-                "Save report",
-                true,
-                crate::feedback::save,
-            ))
+            .child(
+                button("save-report", "Save report", true, crate::feedback::save)
+                    .chain_on_press(crate::feedback::handoff),
+            )
             .child(button("cancel", "Cancel", false, close)),
     );
     let title = |name: &str| text(name.to_owned()).font(type_::TITLE).color(c(TEAL));
@@ -1148,6 +1149,15 @@ fn feedback(s: &State, f: &crate::feedback::Form) -> El {
         .fill(c(BG))
         .scroll(ScrollSpec::default())
         .child(title("Report preview · scroll to see all files"))
+        .child(title("summary.txt · also in the email draft"))
+        .child(label(f.summary.clone()).wrap())
+        .child(title("telemetry.jsonl · always included"))
+        .child(
+            label(
+                "Computer, power, reading times and errors. No scans, filenames or document text.",
+            )
+            .wrap(),
+        )
         .child(title("feedback.json"))
         .child(label(CATEGORIES[f.category]))
         .child(label(f.location.clone()).wrap())
