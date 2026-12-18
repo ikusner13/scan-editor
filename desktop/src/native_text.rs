@@ -10,7 +10,7 @@ use hayro::hayro_interpret::{
     interpret_page,
     kurbo::{Affine, BezPath, Point, Rect, Shape},
 };
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 #[derive(Default)]
 struct Text {
@@ -83,11 +83,59 @@ fn contains([x, y, w, h]: BoxPx, r: Rect) -> bool {
     (x..x + w).contains(&(r.center().x as u32)) && (y..y + h).contains(&(r.center().y as u32))
 }
 
+// A row label can span several lines, with the values vertically centered
+// alongside it. Use the median printed position of the matching cells, not
+// the baseline of the first unique word (often a superscripted identifier).
+fn select_row(
+    candidates: &mut Vec<&(String, Rect)>,
+    tokens: &[String],
+    refs: &[(usize, usize)],
+) -> bool {
+    candidates.retain(|(s, _)| tokens.contains(s));
+    // Each cell gets one vote, even if its name contains many words.
+    let mut cells = BTreeMap::new();
+    for (token, &(cell, _)) in tokens.iter().zip(refs) {
+        let mut hits = candidates.iter().filter(|(s, _)| s == token);
+        if let Some((_, r)) = hits.next()
+            && hits.next().is_none()
+        {
+            cells
+                .entry(cell)
+                .and_modify(|b: &mut Rect| *b = b.union(*r))
+                .or_insert(*r);
+        }
+    }
+    let mut anchors = cells.into_values().collect::<Vec<_>>();
+    if anchors.is_empty() {
+        // Repeated headings such as Min% and Max% can still identify a
+        // single physical line. Never choose between two identical rows.
+        if let Some((_, first)) = candidates.first()
+            && candidates.iter().all(|(_, r)| overlaps(*r, *first))
+        {
+            candidates.sort_by(|a, b| a.1.x0.total_cmp(&b.1.x0));
+            return true;
+        }
+        candidates.clear();
+        return false;
+    }
+    anchors.sort_by(|a, b| a.center().y.total_cmp(&b.center().y));
+    let band = anchors[anchors.len() / 2];
+    if anchors.iter().filter(|&&r| overlaps(r, band)).count() <= anchors.len() / 2 {
+        candidates.clear();
+        return false;
+    }
+    candidates.retain(|(_, r)| overlaps(*r, band));
+    candidates.sort_by(|a, b| a.1.x0.total_cmp(&b.1.x0));
+    true
+}
+
+fn overlaps(a: Rect, b: Rect) -> bool {
+    a.y0 < b.y1 && b.y0 < a.y1
+}
+
 impl Text {
     fn apply(&self, doc: &mut Doc, page: usize) {
-        // Anchor repeated values to the printed row, never to the nearest
-        // estimated grid square. Ambiguous cells are left for a margin note.
-        let mut groups = std::collections::BTreeMap::new();
+        let mut groups = BTreeMap::new();
         for (i, u) in doc.units.iter().enumerate() {
             for (j, _) in u.words.iter().enumerate().filter(|(_, w)| w.page == page) {
                 let region = if u.page == page {
@@ -115,21 +163,7 @@ impl Text {
                 .iter()
                 .filter(|(_, r)| region.is_none_or(|b| contains(b, *r)))
                 .collect::<Vec<_>>();
-            let mut anchored = false;
-            if row.is_some() {
-                for token in &tokens {
-                    let mut hits = candidates.iter().filter(|(s, _)| s == token);
-                    if let Some((_, anchor)) = hits.next()
-                        && hits.next().is_none()
-                    {
-                        let y = anchor.center().y;
-                        candidates.retain(|(_, r)| r.y0 <= y && y <= r.y1);
-                        candidates.sort_by(|a, b| a.1.x0.total_cmp(&b.1.x0));
-                        anchored = true;
-                        break;
-                    }
-                }
-            }
+            let anchored = row.is_some() && select_row(&mut candidates, &tokens, &refs);
             for (k, (i, j)) in refs.into_iter().enumerate() {
                 let w = &mut doc.units[i].words[j];
                 w.exact = false;
@@ -163,9 +197,11 @@ impl Text {
     }
 }
 
-pub fn locate(doc: &mut Doc, dir: &Path) -> anyhow::Result<Vec<bool>> {
+type PageInk = Vec<[f32; 4]>;
+
+pub fn locate(doc: &mut Doc, dir: &Path) -> anyhow::Result<Vec<Option<PageInk>>> {
     let path = dir.join("original.pdf");
-    let mut visible = vec![false; doc.pages];
+    let mut visible = vec![None; doc.pages];
     if path.exists() {
         let pdf = Pdf::new(std::fs::read(path)?)?;
         let cache = InterpreterCache::new();
@@ -190,7 +226,19 @@ pub fn locate(doc: &mut Doc, dir: &Path) -> anyhow::Result<Vec<bool>> {
                     *s = s.to_lowercase();
                 }
                 text.apply(doc, i);
-                visible[i] = true;
+                visible[i] = Some(
+                    text.words
+                        .iter()
+                        .map(|(_, r)| {
+                            [
+                                r.x0 as f32,
+                                r.y0 as f32,
+                                r.width() as f32,
+                                r.height() as f32,
+                            ]
+                        })
+                        .collect(),
+                );
             }
         }
     }

@@ -235,7 +235,7 @@ fn scanned_table_does_not_shift_a_value_across_a_blank_cell() -> Result<()> {
     assert_eq!(notes.len(), 1);
     let label = lopdf::decode_text_string(notes[0].get(b"Contents")?)?;
     assert!(
-        label.contains("Row 2 (C10100), column 3 (Max)") && label.contains("0.0030"),
+        label.contains("C10100 · Max") && label.contains("0.0030"),
         "{label}"
     );
     let content = Content::decode_strict(&out.get_page_content(id))?;
@@ -283,5 +283,102 @@ fn hidden_and_visible_uses_of_a_shared_form() -> Result<()> {
     };
     assert!(data(b"Label")?.contains("Visible"));
     assert!(!data(b"Label_")?.contains("Visible"));
+    Ok(())
+}
+
+// The synthetic PDFium sheet uses 7 pt standard Helvetica with no ToUnicode.
+// Its row label spans two lines and both decimals also occur on other rows.
+#[test]
+fn pdfium_datasheet() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    let path = dir.join("original.pdf");
+    std::fs::write(&path, include_bytes!("../../tests/datasheet.pdf"))?;
+    let pdf = Document::load(&path)?;
+    let im = crate::import::images(&path)?.remove(0).into_rgba8();
+    im.save(dir.join("0.png"))?;
+    let mut doc = Doc {
+        pages: 1,
+        units: crate::parse::region(
+            include_str!("../../tests/datasheet.otsl"),
+            "table",
+            0,
+            [40, 740, 2100, 660],
+        ),
+        ..Default::default()
+    };
+    doc.locate(0, im.width(), im.height(), im.as_raw());
+    let stats = |doc: &Doc| {
+        let words = doc
+            .units
+            .iter()
+            .flat_map(|u| &u.words)
+            .filter(|w| !w.range.is_empty())
+            .collect::<Vec<_>>();
+        (words.iter().filter(|w| w.exact).count(), words.len())
+    };
+    let ink = stats(&doc);
+    crate::native_text::locate(&mut doc, dir)?;
+    println!("Ink {ink:?}, PDF {:?}", stats(&doc));
+    let (placed, total) = stats(&doc);
+    // The vertically merged “Other” header sits on a separate baseline.
+    assert!(placed >= total - 1);
+    if let Some(root) = std::env::var_os("SCAN_EDITOR_PDF_FIXTURES") {
+        std::fs::create_dir_all(&root)?;
+        std::fs::write(
+            Path::new(&root).join("datasheet.json"),
+            serde_json::to_vec(&doc)?,
+        )?;
+    }
+    let targets = [
+        (14, "0.0025", "0.0030", 437.6),
+        (22, "0.0004", "0.0009", 623.),
+    ];
+    for (col, old, new, _) in targets {
+        let u = doc
+            .units
+            .iter_mut()
+            .find(|v| v.cell == Some((2, col)))
+            .unwrap();
+        assert_eq!(u.original, old);
+        u.text = new.to_string();
+    }
+    let marked = run(dir, pdf.clone(), &doc, "datasheet")?;
+    let id = marked.get_pages()[&1];
+    let ops = Content::decode_strict(&marked.get_page_content(id))?.operations;
+    let strikes = ops
+        .windows(2)
+        .filter(|v| v[0].operator == "m" && v[1].operator == "l")
+        .collect::<Vec<_>>();
+    assert_eq!(strikes.len(), 2);
+    for (line, (_, _, _, left)) in strikes.iter().zip(targets) {
+        let x =
+            (line[0].operands[0].as_float()? + line[1].operands[0].as_float()?) / 2. * 72. / 200.;
+        let y = line[0].operands[1].as_float()? * 72. / 200.;
+        assert!(
+            (left..left + 21.4).contains(&x) && (299.9..306.4).contains(&y),
+            "{x} {y}"
+        );
+    }
+    assert!(marked.get_page_annotations(id)?.is_empty());
+
+    // Simulate a crop missing the printed data. The fallback must keep
+    // the row identifier and both header levels, with both notes together.
+    for u in &mut doc.units {
+        u.bbox = Some([40, 740, 2100, 60]);
+    }
+    let fallback = run(dir, pdf, &doc, "datasheet-margin")?;
+    let notes = fallback.get_page_annotations(id)?;
+    assert_eq!(notes.len(), 2);
+    let mut last = None;
+    for (note, heading) in notes.iter().zip(["C10100 · Ag Max%", "C10100 · Sb Max%"]) {
+        let label = lopdf::decode_text_string(note.get(b"Contents")?)?;
+        assert!(label.starts_with(heading), "{label}");
+        let rect = note.get(b"Rect")?.as_array()?;
+        if let Some(y) = last {
+            assert_eq!(rect[3].as_float()?, y);
+        }
+        last = Some(rect[1].as_float()?);
+    }
     Ok(())
 }

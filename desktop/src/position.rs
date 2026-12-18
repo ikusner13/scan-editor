@@ -633,6 +633,18 @@ fn measure() -> anyhow::Result<()> {
             doc.locate(i, im.width(), im.height(), im.as_raw());
             println!("TIME {} {i} {:?}", doc.name, start.elapsed());
         }
+        crate::native_text::locate(&mut doc, &dir)?;
+        let words = doc
+            .units
+            .iter()
+            .flat_map(|u| &u.words)
+            .filter(|w| !w.range.is_empty())
+            .collect::<Vec<_>>();
+        println!(
+            "Placed {}/{} words",
+            words.iter().filter(|w| w.exact).count(),
+            words.len()
+        );
         let base = out.join(dir.file_name().unwrap());
         std::fs::write(base.with_extension("json"), serde_json::to_vec(&doc)?)?;
         if std::env::var_os("SCAN_EDITOR_EXPORT_SAMPLES").is_none() {
