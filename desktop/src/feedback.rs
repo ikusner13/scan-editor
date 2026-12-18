@@ -1,6 +1,6 @@
 use crate::{State, diagnostics, state::Scan};
 use anyhow::{Context, Result};
-use rune::TextEdit;
+use rune::{TextEdit, Tx};
 use serde_json::json;
 use std::{
     fs,
@@ -26,6 +26,9 @@ pub struct Form {
     pub scan: bool,
     pub text: bool,
     pub technical: bool,
+    pub summary: String,
+    pub telemetry: String,
+    pub mail_notice: Option<&'static str>,
     pub details: String,
     pub reading: String,
     pub crop: Option<Scan>,
@@ -47,8 +50,13 @@ fn details(s: &State) -> String {
         .step_by(2)
     {
         let mut parts = line.rsplit('/');
-        let rev = parts.nth(1).unwrap();
-        let model = parts.nth(1).unwrap();
+        let file = parts.next().unwrap();
+        let rev = parts.next().unwrap();
+        let model = if line.contains("/releases/download/") {
+            file
+        } else {
+            parts.nth(1).unwrap()
+        };
         out.push_str(&format!("{model} {rev}\n"));
     }
     let engine = include_str!("../releases.tsv")
@@ -131,6 +139,7 @@ pub fn open(s: &mut State) {
             ));
         }
     }
+    let (summary, telemetry) = crate::telemetry::snapshot(&s.root);
     s.feedback = Some(Form {
         message: TextEdit::new(""),
         category: if s.problem.is_some() { 4 } else { 3 },
@@ -139,6 +148,9 @@ pub fn open(s: &mut State) {
         scan: false,
         text: false,
         technical: true,
+        summary,
+        telemetry,
+        mail_notice: None,
         details: details(s),
         reading,
         crop,
@@ -152,6 +164,10 @@ impl Form {
         let mut tmp = tempfile::NamedTempFile::new_in(dest)?;
         let mut zip = ZipWriter::new(&mut tmp);
         let options = SimpleFileOptions::default();
+        zip.start_file("summary.txt", options)?;
+        zip.write_all(self.summary.as_bytes())?;
+        zip.start_file("telemetry.jsonl", options)?;
+        zip.write_all(self.telemetry.as_bytes())?;
         zip.start_file("feedback.json", options)?;
         serde_json::to_writer_pretty(
             &mut zip,
@@ -228,10 +244,78 @@ pub fn save(s: &mut State) {
         }
         Err(_) => {
             diagnostics::log("Could not save feedback to Desktop");
+            crate::telemetry::error(&s.root, "Could not save feedback to Desktop");
             form.error = Some(
                 "Couldn’t save to Desktop. Check disk space and folder permissions, then try again.",
             );
         }
+    }
+}
+
+#[cfg(windows)]
+fn mail_registered() -> bool {
+    use std::ptr::{null, null_mut};
+    use windows_sys::{
+        Win32::{
+            Foundation::S_FALSE,
+            UI::Shell::{ASSOCF_IS_PROTOCOL, ASSOCSTR_PROGID, AssocQueryStringW},
+        },
+        w,
+    };
+    let mut size = 0;
+    unsafe {
+        AssocQueryStringW(
+            ASSOCF_IS_PROTOCOL,
+            ASSOCSTR_PROGID,
+            w!("mailto"),
+            null(),
+            null_mut(),
+            &mut size,
+        ) == S_FALSE
+            && size > 0
+    }
+}
+
+pub const COPIED: &str = "No mail app opened, so the summary was copied to the clipboard.";
+
+fn copy_summary(s: &mut State, tx: &mut Tx) {
+    let Some(f) = s.feedback.as_ref() else { return };
+    tx.copy_then(f.summary.clone(), |s: &mut State, result, _| {
+        if let Some(f) = s.feedback.as_mut()
+            && f.saved.is_some()
+        {
+            f.mail_notice = Some(if result.is_ok() {
+                COPIED
+            } else {
+                "Mail and clipboard are unavailable. The summary is in the ZIP."
+            });
+        }
+    });
+}
+
+pub fn handoff(s: &mut State, tx: &mut Tx) {
+    use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+    let Some(f) = s.feedback.as_ref() else { return };
+    let Some(path) = &f.saved else { return };
+    let _ = tx.reveal_path(path);
+    #[cfg(windows)]
+    if !s.fixture && !mail_registered() {
+        return copy_summary(s, tx);
+    }
+    let body = f.summary.replace('\n', "\r\n");
+    let url = format!(
+        "mailto:?subject=Scan%20Editor%20feedback&body={}",
+        utf8_percent_encode(&body, NON_ALPHANUMERIC)
+    );
+    if tx
+        .open_url_redacted_then(&url, |s: &mut State, result, tx| {
+            if result.is_err() {
+                copy_summary(s, tx)
+            }
+        })
+        .is_err()
+    {
+        copy_summary(s, tx);
     }
 }
 
@@ -242,7 +326,7 @@ mod tests {
     use zip::ZipArchive;
 
     #[test]
-    fn consent_controls_every_entry() -> Result<()> {
+    fn telemetry_is_always_included_and_document_content_requires_consent() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let mut s = State::default();
         s.root = tmp.path().into();
@@ -268,8 +352,10 @@ mod tests {
             tmp.path().join("recent.log"),
             "Previous session did not close cleanly",
         )?;
+        crate::telemetry::failure(&s.root, &s.job, s.problem.as_ref().unwrap());
         open(&mut s);
         let mut f = s.feedback.take().unwrap();
+        assert!(f.telemetry.contains("Permission denied"));
         assert!(!f.scan && !f.text && f.technical);
         assert!(f.details.contains("Permission denied"));
         assert!(f.details.contains("Previous session"));
@@ -278,7 +364,7 @@ mod tests {
             f.text = mask & 2 != 0;
             f.technical = mask & 4 != 0;
             let mut zip = ZipArchive::new(fs::File::open(f.write(&s, tmp.path())?)?)?;
-            let mut expected = vec!["feedback.json"];
+            let mut expected = vec!["feedback.json", "summary.txt", "telemetry.jsonl"];
             if f.scan {
                 expected.extend(["page.png", "region.png"]);
             }
@@ -312,16 +398,21 @@ mod tests {
                     _ => {
                         let v = String::from_utf8(bytes)?;
                         assert!(!v.contains("SECRET"));
-                        if name == "feedback.json" {
-                            assert!(v.contains("Selected bytes 0..6"));
-                        } else {
-                            assert_eq!(v, f.details);
+                        match name {
+                            "feedback.json" => assert!(v.contains("Selected bytes 0..6")),
+                            "summary.txt" => assert_eq!(v, f.summary),
+                            "telemetry.jsonl" => assert_eq!(v, f.telemetry),
+                            _ => assert_eq!(v, f.details),
                         }
                     }
                 }
             }
         }
-        assert_eq!(fs::read_dir(tmp.path())?.count(), 9);
+        let zips = fs::read_dir(tmp.path())?
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|ext| ext == "zip"))
+            .count();
+        assert_eq!(zips, 8);
         Ok(())
     }
 }
@@ -358,6 +449,29 @@ fn report_from_error_returns_to_same_error() {
     assert_eq!(form.message.text, "Setup failed");
     assert!(!form.technical);
     assert!(form.saved.as_ref().unwrap().exists());
+    let saved = form.saved.clone().unwrap();
+    let summary = form.summary.clone();
+    let urls = rt.take_url_requests();
+    assert_eq!(urls.len(), 1);
+    assert!(urls[0].starts_with("mailto:?subject=Scan%20Editor%20feedback&body="));
+    assert!(!urls[0].contains("Setup%20failed"));
+    assert!(urls[0].contains("%0D%0A"));
+    assert_eq!(
+        rt.take_path_requests(),
+        [rune::PathRequest {
+            path: saved,
+            action: rune::PathAction::Reveal
+        }]
+    );
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+    rt.update(copy_summary);
+    rt.frame(0.);
+    assert_eq!(clipboard.text().unwrap().to_string(), summary);
+    assert_eq!(
+        rt.state.feedback.as_ref().unwrap().mail_notice,
+        Some(COPIED)
+    );
     click(&mut rt, "done");
     assert!(rt.state.feedback.is_none());
     assert_eq!(rt.state.problem.as_deref(), Some("Network unreachable"));

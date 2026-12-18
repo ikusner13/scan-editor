@@ -9,6 +9,8 @@ pub struct Flag {
     pub range: Range<usize>,
     pub alt: String,
     #[serde(default)]
+    pub scan: bool,
+    #[serde(default)]
     pub replacement: Option<String>,
 }
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -20,6 +22,8 @@ pub struct Note {
 #[derive(Serialize, Deserialize, Clone, Default, Debug)]
 #[serde(default)]
 pub struct Unit {
+    pub fixes: Vec<Range<usize>>,
+    pub words: Vec<crate::position::Word>,
     pub kind: String,
     pub source: Option<usize>,
     pub figure: Option<String>,
@@ -43,16 +47,150 @@ pub struct Join {
     #[serde(default)]
     pub source: Option<usize>,
 }
+#[derive(Clone, Debug)]
+pub struct Edit {
+    pub old: Range<usize>,
+    pub new: Range<usize>,
+    pub fix: bool,
+}
+
 impl Unit {
+    pub fn edits(&self) -> Vec<Edit> {
+        if self.original == self.text {
+            return vec![];
+        }
+        let (mut a, mut b) = (0, 0);
+        let mut out: Vec<Edit> = vec![];
+        let mut changed = false;
+        for (tag, text) in self.diff() {
+            if tag == ChangeTag::Equal {
+                changed = false;
+            } else if !changed {
+                out.push(Edit {
+                    old: a..a,
+                    new: b..b,
+                    fix: false,
+                });
+                changed = true;
+            }
+            if tag != ChangeTag::Insert {
+                a += text.len()
+            }
+            if tag != ChangeTag::Delete {
+                b += text.len()
+            }
+            if changed {
+                let e = out.last_mut().unwrap();
+                e.old.end = a;
+                e.new.end = b;
+                e.fix = self.fixes.contains(&e.old);
+            }
+        }
+        out
+    }
+    // A training target must never include an unrelated content change, even
+    // in another cell or another part of a joined paragraph.
+    pub fn reading(&self, range: Range<usize>) -> String {
+        self.reading_in(range, &self.edits())
+    }
+    pub fn reading_in(&self, range: Range<usize>, edits: &[Edit]) -> String {
+        let mut result = String::new();
+        let mut pos = range.start;
+        for e in edits.iter().filter(|e| e.fix) {
+            if e.old.start > range.end
+                || (e.old.start == range.end && range.end != self.original.len())
+            {
+                break;
+            }
+            if e.old.start >= range.start {
+                result.push_str(&self.original[pos..e.old.start]);
+                result.push_str(&self.text[e.new.clone()]);
+            }
+            pos = pos.max(e.old.end.min(range.end));
+        }
+        result.push_str(&self.original[pos..range.end]);
+        result
+    }
+    pub fn current_range(range: Range<usize>, edits: &[Edit]) -> Range<usize> {
+        let mut start = range.start;
+        let mut end = range.end;
+        for e in edits {
+            let delta = e.new.len() as isize - e.old.len() as isize;
+            if e.old.is_empty() && e.old.start == range.start {
+                end = end.saturating_add_signed(delta);
+                continue;
+            }
+            if e.old.end <= range.start {
+                start = start.saturating_add_signed(delta);
+            } else if e.old.start < range.start {
+                start = e.new.start;
+            }
+            if e.old.end <= range.end {
+                end = end.saturating_add_signed(delta);
+            } else if e.old.start < range.end {
+                end = e.new.end;
+            }
+        }
+        start..end.max(start)
+    }
+    pub fn selection(&self, range: Range<usize>) -> Vec<(usize, BoxPx)> {
+        if range.is_empty() {
+            return self.boxes();
+        }
+        let edits = self.edits();
+        let marks: Vec<_> = self
+            .words
+            .iter()
+            .filter(|word| {
+                let r = Self::current_range(word.range.clone(), &edits);
+                r.start < range.end && r.end > range.start
+            })
+            .map(|w| (w.page, w.rect))
+            .collect();
+        if marks.is_empty() {
+            self.boxes()
+        } else {
+            marks
+        }
+    }
+
     pub fn furniture(&self) -> bool {
         matches!(
             self.kind.as_str(),
             "header" | "header_image" | "footer" | "footer_image" | "number"
         )
     }
+    pub fn boxes(&self) -> Vec<(usize, BoxPx)> {
+        if !self.words.is_empty() {
+            let mut parts: Vec<(usize, BoxPx)> = vec![];
+            for w in &self.words {
+                if let Some((_, b)) = parts.last_mut().filter(|(page, _)| *page == w.page) {
+                    *b = crate::position::union(*b, w.rect);
+                } else {
+                    parts.push((w.page, w.rect))
+                }
+            }
+            return parts;
+        }
+        self.bbox
+            .map(|b| (self.page, b))
+            .into_iter()
+            .chain(self.joins.iter().map(|j| (j.page, j.bbox)))
+            .collect()
+    }
 
+    pub fn section(&self, offset: usize) -> usize {
+        self.joins
+            .partition_point(|j| self.cell.is_none() && j.offset <= offset)
+    }
     pub fn label(&self, i: usize) -> String {
-        let page = self.page + 1;
+        self.label_at(i, 0)
+    }
+    pub fn label_at(&self, i: usize, offset: usize) -> String {
+        let page = self.joins[..self.section(offset)]
+            .last()
+            .map_or(self.page, |j| j.page)
+            + 1;
         if let Some((r, c)) = self.cell {
             format!("Page {page} · Row {} / Col {}", r + 1, c + 1)
         } else {
@@ -130,6 +268,12 @@ impl Unit {
             }
         }
         self.text = next;
+        let edits = self.edits();
+        self.fixes.retain(|old| {
+            edits
+                .iter()
+                .any(|e| e.old == *old && (e.new.end <= prefix || e.new.start >= new_end))
+        });
     }
 }
 
@@ -147,6 +291,8 @@ pub struct Doc {
     pub units: Vec<Unit>,
     pub log: Vec<Event>,
     pub pages: usize,
+    #[serde(default)]
+    pub quick_read: bool,
     #[serde(default)]
     pub sources: Vec<crate::training::Source>,
     #[serde(default)]
@@ -267,32 +413,134 @@ impl Doc {
     }
 }
 
-pub fn doubts(units: &mut [Unit], checker: &str) {
-    let mut positions = vec![];
-    let mut words = vec![];
-    for (i, u) in units.iter().enumerate() {
-        for (at, word) in u.original.split_whitespace().scan(0, |p, w| {
-            let start = *p + u.original[*p..].find(w)?;
-            *p = start + w.len();
-            Some((start, w))
+pub fn words(text: &str) -> impl Iterator<Item = (Range<usize>, &str)> {
+    text.split_whitespace().scan(0, |offset, word| {
+        let start = *offset + text[*offset..].find(word)?;
+        *offset = start + word.len();
+        Some((start..*offset, word))
+    })
+}
+
+fn key(word: &str, next: Option<&str>) -> String {
+    static BLANK: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new("_{2,}").unwrap());
+    let digit = |c: char| c.is_ascii_digit();
+    let before_digit = next.is_some_and(|w| w.starts_with(digit));
+    let trimmed = if before_digit
+        && word.strip_suffix(['.', ',']).is_some_and(|s| {
+            s.is_empty() || s.ends_with(digit) || s.ends_with(['+', '-', '−', '±'])
         }) {
-            positions.push((i, at..at + word.len()));
-            words.push(word.trim_matches(['.', ',', ':', ';']));
+        word
+    } else {
+        word.trim_end_matches(['.', ',', ':', ';'])
+    };
+    let mut key = BLANK.replace_all(trimmed, "__").into_owned();
+    let sign = key
+        .strip_prefix(['+', '-', '−', '±'])
+        .map_or(0, |s| key.len() - s.len());
+    if key[sign..]
+        .strip_prefix("0.")
+        .is_some_and(|s| s.starts_with(digit))
+    {
+        key.remove(sign);
+    }
+    key
+}
+
+// Compare spacing only at word boundaries. Splitting "4ft" is harmless,
+// but splitting "42" or moving its decimal point changes the reading.
+fn trim_spacing(a: &[String], b: &[String], old: &mut Range<usize>, new: &mut Range<usize>) {
+    static PART: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\d+(?:[.,]\d+)*|\p{L}+|.").unwrap());
+    fn parts(words: &[String], range: Range<usize>) -> Vec<(usize, regex::Match<'_>)> {
+        range
+            .flat_map(|i| PART.find_iter(&words[i]).map(move |m| (i, m)))
+            .collect()
+    }
+    let left = parts(a, old.clone());
+    let right = parts(b, new.clone());
+    for ((i, x), (j, y)) in left.iter().zip(&right) {
+        if x.as_str() != y.as_str() {
+            break;
+        }
+        if x.end() == a[*i].len() && y.end() == b[*j].len() {
+            old.start = i + 1;
+            new.start = j + 1;
         }
     }
-    let raw = checker.split_whitespace().collect::<Vec<_>>();
-    let other = raw
+    for ((i, x), (j, y)) in left.iter().rev().zip(right.iter().rev()) {
+        if *i < old.start || *j < new.start || x.as_str() != y.as_str() {
+            break;
+        }
+        if x.start() == 0 && y.start() == 0 {
+            old.end = *i;
+            new.end = *j;
+        }
+    }
+}
+
+fn comparison(text: &str) -> impl Iterator<Item = (Range<usize>, String)> {
+    let mut iter = words(text).peekable();
+    std::iter::from_fn(move || {
+        let (range, word) = iter.next()?;
+        Some((range, key(word, iter.peek().map(|(_, w)| *w))))
+    })
+    .filter(|(_, key)| !key.is_empty())
+}
+
+fn formula(text: &str) -> String {
+    let s = text.trim();
+    let s = s
+        .strip_prefix("$$")
+        .and_then(|t| t.strip_suffix("$$"))
+        .unwrap_or(s);
+    let mut out = String::new();
+    for word in s.split_whitespace() {
+        if out.ends_with(char::is_numeric) && word.starts_with(char::is_numeric) {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out
+}
+
+pub fn doubts(units: &mut [Unit], checker: &str) {
+    if let [u] = units
+        && u.kind.ends_with("formula")
+        && formula(&u.original) == formula(checker)
+    {
+        return;
+    }
+    let (positions, primary): (Vec<_>, Vec<_>) = units
         .iter()
-        .map(|w| w.trim_matches(['.', ',', ':', ';']))
-        .collect::<Vec<_>>();
-    let ops = capture_diff_slices(Algorithm::Myers, &words, &other);
+        .enumerate()
+        .flat_map(|(i, u)| comparison(&u.original).map(move |(r, k)| ((i, r), k)))
+        .unzip();
+    let (raw, other): (Vec<_>, Vec<_>) = comparison(checker).map(|(r, k)| (&checker[r], k)).unzip();
+    let ops = capture_diff_slices(Algorithm::Myers, &primary, &other);
     for op in ops {
         if op.tag() == similar::DiffTag::Equal {
             continue;
         }
         let mut span = op.old_range();
-        let alt = raw[op.new_range()].join(" ");
-        let replacement = (span.len() == 1 && op.new_range().len() == 1).then(|| alt.clone());
+        let mut new = op.new_range();
+        if !span.is_empty() && !new.is_empty() {
+            trim_spacing(&primary, &other, &mut span, &mut new);
+        }
+        if span.is_empty() && new.is_empty() {
+            continue;
+        }
+        if span.is_empty()
+            && raw[new.clone()] == ["."]
+            && other
+                .get(new.end)
+                .is_some_and(|k| k.starts_with(char::is_numeric))
+        {
+            span.end += 1;
+            new.end += 1;
+        }
+        let alt = raw[new.clone()].join(" ");
+        let replacement = (span.len() == 1 && new.len() == 1).then(|| alt.clone());
         let description = if span.is_empty() {
             let i = span.start.min(positions.len().saturating_sub(1));
             span = i..i + 1;
@@ -307,6 +555,7 @@ pub fn doubts(units: &mut [Unit], checker: &str) {
                 range: r.clone(),
                 alt: description.clone(),
                 replacement: replacement.clone(),
+                scan: false,
             });
         }
     }
@@ -357,6 +606,63 @@ mod tests {
         );
         assert_eq!(d.log.len(), 2)
     }
+    fn flags(a: &str, b: &str, kind: &str) -> Vec<Flag> {
+        let mut u = [Unit {
+            original: a.into(),
+            kind: kind.into(),
+            ..Default::default()
+        }];
+        doubts(&mut u, b);
+        std::mem::take(&mut u[0].flags)
+    }
+
+    #[test]
+    fn equivalent_typography() {
+        for (a, b) in [
+            ("Signed: ________ [ ]", "Signed ____ []"),
+            ("± 0.25 ft, 1 / 2", "±.25ft 1/2"),
+            ("5 ° F .", "5°F."),
+            ("0.8°", ". 8°"),
+        ] {
+            assert!(flags(a, b, "text").is_empty(), "{a}");
+            assert!(flags(b, a, "text").is_empty(), "{b}");
+        }
+        assert!(flags("Y=AB²⁄³", "$$ Y = A B ²⁄³ $$", "display_formula").is_empty());
+    }
+
+    #[test]
+    fn significant_changes_survive_spacing() {
+        for (a, b) in [
+            ("8°", ".8°"),
+            ("8°", ". 8°"),
+            ("8°", "8"),
+            ("-. 8", "- 8"),
+            ("58. 2", "58 2"),
+            ("8°", "9°"),
+            ("+0.8", "-.8"),
+            ("08", "8"),
+            ("8.1", "81"),
+            ("1 2", "12"),
+            ("4 ft", "4in"),
+            ("4 ms", "4 m s"),
+            ("[ ]", "[x]"),
+            ("1 / 2", "1/3"),
+        ] {
+            assert!(!flags(a, b, "text").is_empty(), "{a} vs {b}");
+            assert!(!flags(b, a, "text").is_empty(), "{b} vs {a}");
+        }
+        assert!(!flags("Y=AB²⁄³", "$$ Y = A B ²⁄⁴ $$", "display_formula").is_empty());
+        assert!(!flags("Y=12", "Y = 1 2", "display_formula").is_empty());
+        let f = flags("At 8°", "At . 8°", "text");
+        assert_eq!(f[0].alt, "read “. 8°”");
+        assert!(f[0].replacement.is_none());
+        let s = "Ø 4 ft 15 6 in";
+        let f = flags(s, "Ø 4ft 16 6in", "text");
+        assert_eq!(f.len(), 1);
+        assert_eq!(&s[f[0].range.clone()], "15");
+        assert_eq!(f[0].replacement.as_deref(), Some("16"));
+    }
+
     #[test]
     fn digit_added_at_end() {
         let mut u = [Unit {
@@ -383,4 +689,30 @@ mod tests {
         u[0].replace("€ fee 46.00".into());
         assert!(u[0].flags.is_empty());
     }
+}
+
+#[test]
+fn only_fixes_change_the_reading_and_coordinates_survive_edits() {
+    let mut u = Unit {
+        original: "Cost £40 and day four".into(),
+        text: "Cost £40 and day four".into(),
+        ..Default::default()
+    };
+    u.replace("Cost £45 and day four".into());
+    let fix = u.edits()[0].old.clone();
+    u.fixes.push(fix);
+    u.replace("Cost £45 and day six".into());
+    assert_eq!(u.reading(0..u.original.len()), "Cost £45 and day four");
+    assert_eq!(
+        u.edits().iter().map(|e| e.fix).collect::<Vec<_>>(),
+        [true, false]
+    );
+    let mut u = Unit {
+        original: "One two".into(),
+        text: "One more two".into(),
+        ..Default::default()
+    };
+    u.fixes.push(u.edits()[0].old.clone());
+    let parts = u.reading(0..4) + &u.reading(4..7);
+    assert_eq!(parts, u.text);
 }

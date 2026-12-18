@@ -22,11 +22,12 @@ pub enum Job {
     Open(PathBuf),
     Save,
     Collection,
+    QuickRead,
     Correction(usize, Option<usize>),
     Delete,
     Archive,
     Tips,
-    Export(bool),
+    Export(pdf::Copy),
     Folder(PathBuf),
 }
 #[derive(Clone, Default)]
@@ -80,7 +81,7 @@ pub struct State {
     pub figures: std::collections::HashMap<usize, Scan>,
     pub tab: usize,
     pub red: bool,
-    pub attach: bool,
+    pub fixing: Option<(usize, Range<usize>)>,
     pub hover: Option<usize>,
     pub active: Option<usize>,
     pub pending: Option<(usize, Range<usize>)>,
@@ -99,6 +100,8 @@ pub struct State {
     pub options: bool,
     pub settings: bool,
     pub collection_off: bool,
+    pub quick_read_off: bool,
+    pub power: crate::power::Power,
     pub correction_count: usize,
     pub confirm_delete: bool,
     capture: Option<(usize, Option<usize>)>,
@@ -111,16 +114,34 @@ pub struct State {
 }
 impl State {
     pub fn init() -> Self {
-        let mut s = Self {
-            root: dirs::data_local_dir()
+        Self::from_root(
+            dirs::data_local_dir()
                 .expect("Local data directory")
                 .join("Scan Editor"),
+        )
+    }
+    fn from_root(root: PathBuf) -> Self {
+        let mut s = Self {
+            root,
             ..Default::default()
         };
+        s.quick_read_off = s.root.join("quick-read-off").exists();
         s.collection_off = s.root.join("corrections-off").exists();
         s.hide_hint = s.root.join("hide-tips").exists();
         s.home();
         s
+    }
+    pub fn toggle_quick_read(&mut self) {
+        let path = self.root.join("quick-read-off");
+        let result = if self.quick_read_off {
+            fs::remove_file(path)
+        } else {
+            fs::write(path, b"")
+        };
+        match result {
+            Ok(()) => self.quick_read_off = !self.quick_read_off,
+            Err(e) => self.fail(Job::QuickRead, e),
+        }
     }
     pub fn toggle_collection(&mut self) {
         let path = self.root.join("corrections-off");
@@ -137,6 +158,7 @@ impl State {
     fn fail(&mut self, job: Job, e: impl std::fmt::Display) {
         self.details = false;
         crate::diagnostics::log(&crate::diagnostics::error(&job, &e.to_string()));
+        crate::telemetry::failure(&self.root, &job, &e.to_string());
         self.job = job;
         self.problem = Some(e.to_string())
     }
@@ -278,6 +300,18 @@ impl State {
                 Update::Saved(path) => self.saved = Some(path),
             }
         }
+        #[cfg(windows)]
+        if !self.fixture
+            && (if self.busy {
+                matches!(self.job, Job::Import(_))
+            } else {
+                self.scans.is_empty() && !self.settings
+            })
+        {
+            let power = crate::power::current();
+            changed |= self.power != power;
+            self.power = power;
+        }
         changed
     }
     pub fn cancel(&mut self) {
@@ -294,6 +328,7 @@ impl State {
             Job::Import(path) => self.read(path),
             Job::Open(path) => self.open(path),
             Job::Save => self.save(),
+            Job::QuickRead => self.toggle_quick_read(),
             Job::Tips => self.toggle_hint(),
             Job::Collection => self.toggle_collection(),
             Job::Correction(i, at) => {
@@ -302,7 +337,7 @@ impl State {
             }
             Job::Delete => self.delete_corrections(),
             Job::Archive => self.export_corrections(),
-            Job::Export(red) => self.export(red),
+            Job::Export(kind) => self.export(kind),
             Job::Folder(path) => self.folder(path),
         }
     }
@@ -344,23 +379,32 @@ impl State {
         let mut engines = self.engines.clone().unwrap();
         self.cancel = Default::default();
         engines.cancel = self.cancel.clone();
+        engines.quick_read = !self.quick_read_off;
+        #[cfg(windows)]
+        {
+            self.power = crate::power::current();
+            crate::diagnostics::log(&format!("Read {:?}", self.power));
+        }
+        let read = crate::telemetry::Read::start(&self.root, engines.quick_read, self.power);
         let dir = self.root.join("documents").join(Uuid::new_v4().to_string());
         self.work(
             Job::Import(path.clone()),
             "Getting ready to read",
             move |send| {
-                let result = import::import(&path, &dir, &engines, &|p| send(Update::Status(p)));
+                let result =
+                    import::import(&path, &dir, &engines, &read, &|p| send(Update::Status(p)));
                 if result.is_err() || engines.cancel.load(Ordering::Relaxed) {
                     let _ = fs::remove_dir_all(&dir);
                     result?;
                     anyhow::bail!("Cancelled")
                 }
                 send(Update::Status("Opening your editable document".into()));
-                let loaded = crate::diagnostics::timed("Import open editor", || Self::load(&dir))?;
+                let loaded = read.step("Import open editor", || Self::load(&dir))?;
                 if engines.cancel.load(Ordering::Relaxed) {
                     let _ = fs::remove_dir_all(&dir);
                     anyhow::bail!("Cancelled")
                 }
+                read.finish(loaded.0.pages, loaded.0.sources.len());
                 Ok(Update::Open(dir, loaded))
             },
         )
@@ -411,11 +455,18 @@ impl State {
         )
     }
     fn load(path: &std::path::Path) -> Result<Loaded> {
-        let doc = Doc::load(path)?;
+        let mut doc = Doc::load(path)?;
         let mut scans = vec![];
         for i in 0..doc.pages {
             let im = image::open(path.join(format!("{i}.png")))?.to_rgba8();
             let (w, h) = im.dimensions();
+            if doc.units.iter().any(|u| {
+                u.figure.is_none()
+                    && (u.page == i || u.joins.iter().any(|j| j.page == i))
+                    && (u.cell.is_some() || !u.words.iter().any(|w| w.page == i))
+            }) {
+                doc.locate(i, w, h, im.as_raw());
+            }
             let pixels = Pixels::new();
             pixels.set(w, h, im.into_raw());
             scans.push(Scan {
@@ -424,6 +475,7 @@ impl State {
                 h: h as f32,
             });
         }
+        crate::native_text::locate(&mut doc, path)?;
         let mut figures = std::collections::HashMap::new();
         for (i, u) in doc.units.iter().enumerate() {
             if let Some(file) = &u.figure {
@@ -456,7 +508,7 @@ impl State {
         self.doc = doc;
         self.tab = 0;
         self.red = false;
-        self.attach = false;
+        self.fixing = None;
         self.status = "Saved locally".into();
     }
     pub fn save(&mut self) {
@@ -471,14 +523,68 @@ impl State {
             }
         }
     }
+    pub fn fix(&mut self, i: usize, range: Range<usize>) {
+        self.fixing = Some((i, range));
+        self.edit(i);
+        self.fixing = None;
+    }
+    pub fn classify(&mut self, i: usize, old: Range<usize>) {
+        let u = &mut self.doc.units[i];
+        let was_fix = u.fixes.contains(&old);
+        if was_fix {
+            u.fixes.retain(|r| *r != old)
+        } else {
+            u.fixes.push(old)
+        }
+        let (a, b) = if was_fix {
+            ("Reading fix", "Change")
+        } else {
+            ("Change", "Reading fix")
+        };
+        self.doc.record(i, "Reclassified", a.into(), b.into());
+        self.capture = Some((i, None));
+        self.fixing = None;
+        self.save()
+    }
     pub fn edit(&mut self, i: usize) {
         let text = self.fields[i].text.clone();
         if text != self.doc.units[i].text {
             if self.pending.as_ref().is_some_and(|(id, _)| *id == i) {
                 self.pending = None;
             }
+            let before = &self.doc.units[i];
+            let was_fix = !before.fixes.is_empty();
+            let fixing = self
+                .fixing
+                .take()
+                .filter(|(id, r)| {
+                    *id == i
+                        && text.starts_with(&before.text[..r.start])
+                        && text.ends_with(&before.text[r.end..])
+                        && text.len() >= before.text.len() - r.len()
+                })
+                .map(|(_, r)| r.start..text.len() - (before.text.len() - r.end));
             self.doc.edit(i, text, false);
-            self.capture = Some((i, None));
+            let unit = &mut self.doc.units[i];
+            if let Some(r) = fixing {
+                for e in unit.edits() {
+                    if e.fix || e.new.start < r.start || e.new.start > r.end {
+                        continue;
+                    }
+                    // Number flags leave trailing punctuation outside the selection.
+                    // The word diff includes it, but only unchanged marks belong to the fix.
+                    let tail = &unit.text[r.end.min(e.new.end)..e.new.end];
+                    if tail.trim_matches(['.', ',', ';', ':']).is_empty()
+                        && unit.original[e.old.clone()].ends_with(tail)
+                    {
+                        unit.fixes.push(e.old)
+                    }
+                }
+                self.fixing = Some((i, r));
+            }
+            if was_fix || !unit.fixes.is_empty() {
+                self.capture = Some((i, None));
+            }
             self.save()
         }
     }
@@ -498,6 +604,7 @@ impl State {
     }
     pub fn undo(&mut self, i: usize) {
         self.pending = None;
+        self.fixing = None;
         let original = self.doc.units[i].original.clone();
         self.fields[i] = TextEdit::new(&original);
         self.doc.edit(i, original, true);
@@ -556,8 +663,8 @@ impl State {
         self.doc.record(i, "Removed note", n.quote, n.body);
         self.save()
     }
-    pub fn export(&mut self, red: bool) {
-        let name = if red { "redline.pdf" } else { "clean.pdf" };
+    pub fn export(&mut self, kind: pdf::Copy) {
+        let name = kind.name();
         let path = if self.fixture {
             self.dir.join(name)
         } else {
@@ -572,16 +679,28 @@ impl State {
         };
         let doc = self.doc.clone();
         let dir = self.dir.clone();
-        let attach = self.attach;
         self.options = false;
         if self.fixture {
-            pdf::export(&doc, &dir, &path, red, attach).unwrap();
+            pdf::export(&doc, &dir, &path, kind).unwrap();
             self.saved = Some(path);
             return;
         }
-        self.work(Job::Export(red), "Saving your PDF", move |_| {
-            pdf::export(&doc, &dir, &path, red, attach)?;
+        self.work(Job::Export(kind), "Saving your PDF", move |_| {
+            pdf::export(&doc, &dir, &path, kind)?;
             Ok(Update::Saved(path))
         });
     }
+}
+
+#[test]
+fn quick_read_defaults_on_and_persists() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || State::from_root(dir.path().into());
+    let mut s = open();
+    assert!(!s.quick_read_off);
+    s.toggle_quick_read();
+    let mut s = open();
+    assert!(s.quick_read_off);
+    s.toggle_quick_read();
+    assert!(!open().quick_read_off);
 }

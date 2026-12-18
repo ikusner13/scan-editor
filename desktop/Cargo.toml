@@ -1,6 +1,6 @@
 [package]
 name = "scan-editor"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2024"
 
 [profile.dev]
@@ -12,12 +12,14 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e81
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+percent-encoding = "2"
 image = { version = "0.25", default-features = false, features = ["png","jpeg"] }
 ureq = { version = "3", features = ["json"] }
 base64 = "0.22"
 sha2 = "0.10"
 zip = { version = "6", default-features = false, features = ["deflate"] }
 flate2 = "1"
+fax = "0.3"
 tar = "0.4"
 regex = "1"
 similar = "2"
@@ -27,8 +29,15 @@ uuid = { version = "1", features = ["v4"] }
 chrono = "0.4"
 rfd = "0.15"
 hayro = "0.10"
+hayro-font = "0.6"
+ab_glyph_rasterizer = "0.1"
 krilla = "0.6"
 tempfile = "3"
 rune-text-fonts = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b" }
 ttf-parser = "0.25"
 ort = "=2.0.0-rc.15"
+lopdf = { version = "0.48.0", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Power", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+libloading = "0.8"

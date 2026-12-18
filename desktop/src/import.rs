@@ -72,14 +72,25 @@ pub fn prepare(
     dir: &Path,
     layout: &mut Layout,
     progress: &dyn Fn(Progress),
-    cancel: &std::sync::atomic::AtomicBool,
+    engines: &Engines,
 ) -> Result<Vec<(Region, DynamicImage)>> {
     fs::create_dir_all(dir)?;
+    // Keep the exact PDF we read. The 200 dpi working images are only for OCR.
+    let original = dir.join("original.pdf");
+    let input = if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+    {
+        fs::copy(path, &original)?;
+        &original
+    } else {
+        path
+    };
     let mut crops = vec![];
     let pages = crate::diagnostics::timed("Import decode pages", || {
-        render_pages(path, &|page, count| {
+        render_pages(input, &|page, count| {
             ensure!(
-                !cancel.load(std::sync::atomic::Ordering::Relaxed),
+                !engines.cancel.load(std::sync::atomic::Ordering::Relaxed),
                 "Cancelled"
             );
             progress(Progress::new(
@@ -94,13 +105,14 @@ pub fn prepare(
     let single = count == 1;
     for (page, im) in pages.into_iter().enumerate() {
         ensure!(
-            !cancel.load(std::sync::atomic::Ordering::Relaxed),
+            !engines.cancel.load(std::sync::atomic::Ordering::Relaxed),
             "Cancelled"
         );
         progress(Progress::new(
             "Reading your scan",
             format!(
-                "Step 1 of 3 · Finding the layout · page {} of {count}",
+                "Step 1 of {} · Finding the layout · page {} of {count}",
+                engines.steps(),
                 page + 1
             ),
             Some((page + 1, count)),
@@ -133,10 +145,11 @@ pub fn assemble(
     dir: &Path,
     crops: &[(Region, DynamicImage)],
     primary: &[String],
-    checks: &[String],
+    checks: Option<&[String]>,
 ) -> Result<Doc> {
     let mut doc = Doc {
         name: path.file_name().unwrap().to_string_lossy().into(),
+        quick_read: checks.is_none(),
         pages: crops.last().unwrap().0.page + 1,
         sources: crops
             .iter()
@@ -165,42 +178,44 @@ pub fn assemble(
         for u in &mut doc.units {
             u.source = Some(usize::from(u.bbox.is_some()))
         }
-        let other = read(checks);
-        for table in [true, false] {
-            let plain = other
-                .iter()
-                .filter(|u| u.bbox.is_some() == table)
-                .map(|u| u.text.as_str())
-                .collect::<Vec<_>>()
-                .join(" ");
-            let ids = doc
-                .units
-                .iter()
-                .enumerate()
-                .filter_map(|(i, u)| (u.bbox.is_some() == table).then_some(i))
-                .collect::<Vec<_>>();
-            let mut group = ids
-                .iter()
-                .map(|&i| std::mem::take(&mut doc.units[i]))
-                .collect::<Vec<_>>();
-            doubts(&mut group, &plain);
-            for (i, u) in ids.into_iter().zip(group) {
-                doc.units[i] = u;
+        if let Some(checks) = checks {
+            let other = read(checks);
+            for table in [true, false] {
+                let plain = other
+                    .iter()
+                    .filter(|u| u.bbox.is_some() == table)
+                    .map(|u| u.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let ids = doc
+                    .units
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, u)| (u.bbox.is_some() == table).then_some(i))
+                    .collect::<Vec<_>>();
+                let mut group = ids
+                    .iter()
+                    .map(|&i| std::mem::take(&mut doc.units[i]))
+                    .collect::<Vec<_>>();
+                doubts(&mut group, &plain);
+                for (i, u) in ids.into_iter().zip(group) {
+                    doc.units[i] = u;
+                }
             }
         }
+        crate::numbers::check(&mut doc.units, &crops[0].1);
         doc.save(dir)?;
         return Ok(doc);
     }
     let mut furniture = vec![];
-    for (i, (((region, image), a), b)) in crops.iter().zip(primary).zip(checks).enumerate() {
+    for (i, ((region, image), a)) in crops.iter().zip(primary).enumerate() {
         let read = |s: &str| {
             let mut text = s.to_owned();
-            // Readers sometimes omit blank signature rules. Only restore fields
-            // when there is a long run of ink under the labels.
+            // Readers sometimes omit or shorten blank signature rules. Only
+            // restore fields when there is a long run of ink under the labels.
             if region.kind == "text"
-                && s.trim().ends_with(':')
+                && s.trim().trim_end_matches('_').trim_end().ends_with(':')
                 && s.matches(':').count() == 2
-                && !s.contains('_')
             {
                 let gray = image.to_luma8();
                 if gray
@@ -208,7 +223,21 @@ pub fn assemble(
                     .skip(gray.height() as usize / 2)
                     .any(|row| row.filter(|p| p[0] < 180).count() > gray.width() as usize / 3)
                 {
-                    text = s.replace(':', ": __________");
+                    let blank = "__________";
+                    text = if s.contains('_') {
+                        s.split_whitespace()
+                            .map(|word| {
+                                if word.len() < blank.len() && word.trim_matches('_').is_empty() {
+                                    blank
+                                } else {
+                                    word
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    } else {
+                        s.replace(':', &format!(": {blank}"))
+                    };
                 }
             }
             parse::region(&text, &region.kind, region.page, region.bbox())
@@ -239,15 +268,20 @@ pub fn assemble(
         for u in &mut units {
             u.source = Some(i)
         }
-        let other = decode(b);
-        doubts(
-            &mut units,
-            &other
-                .iter()
-                .map(|u| u.text.as_str())
-                .collect::<Vec<_>>()
-                .join(" "),
-        );
+        if let Some(checks) = checks {
+            let other = decode(&checks[i]);
+            doubts(
+                &mut units,
+                &other
+                    .iter()
+                    .map(|u| u.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+        }
+        if !region.figure() && !captioned && region.kind != "table" {
+            crate::numbers::check(&mut units, image);
+        }
         if region.figure() || captioned {
             let name = format!("figure-{i}.png");
             image.save(dir.join(&name))?;
@@ -281,29 +315,39 @@ pub fn import(
     path: &Path,
     dir: &Path,
     engines: &Engines,
+    read: &crate::telemetry::Read,
     progress: &dyn Fn(Progress),
 ) -> Result<Doc> {
-    use crate::diagnostics::timed;
-    let crops = timed("Import layout", || {
+    let crops = read.step("Import layout", || {
         prepare(
             path,
             dir,
             &mut Layout::load(&engines.layout)?,
             progress,
-            &engines.cancel,
+            engines,
         )
     })?;
-    let primary = timed("Import primary", || engines.read(false, &crops, progress))?;
-    let checks = timed("Import checker", || engines.read(true, &crops, progress))?;
-    timed("Import assembly", || {
-        assemble(path, dir, &crops, &primary, &checks)
+    read.layout(crops.last().unwrap().0.page + 1, crops.len());
+    let primary = read.step("Import primary", || {
+        engines.read(false, Some(read), &crops, progress)
+    })?;
+    let checks = (!engines.quick_read)
+        .then(|| {
+            read.step("Import checker", || {
+                engines.read(true, Some(read), &crops, progress)
+            })
+        })
+        .transpose()?;
+    read.step("Import assembly", || {
+        assemble(path, dir, &crops, &primary, checks.as_deref())
     })
 }
 #[test]
-#[ignore = "downloads models and runs both engines"]
+#[ignore = "downloads models and runs local OCR"]
 fn benchmark() -> Result<()> {
     let root = Path::new("../.runs");
-    let engines = Engines::setup(&root.join("gguf"), &|s| println!("{}", s.file))?;
+    let mut engines = Engines::setup(&root.join("gguf"), &|s| println!("{}", s.file))?;
+    engines.quick_read = std::env::var("SCAN_EDITOR_QUICK_READ").as_deref() != Ok("0");
     let mut layout = Layout::load(&engines.layout)?;
     let picked = std::env::var("SCAN_EDITOR_SAMPLES")
         .unwrap_or_else(|_| "invoice_awful,form_awful,letter_awful,invoice_rough,invoice".into());
@@ -319,12 +363,12 @@ fn benchmark() -> Result<()> {
         let dir = root.join("desktop").join(stem);
         let path = Path::new("../samples").join(&file);
         let start = crops.len();
-        crops.extend(prepare(&path, &dir, &mut layout, &|_| {}, &engines.cancel)?);
+        crops.extend(prepare(&path, &dir, &mut layout, &|_| {}, &engines)?);
         println!("{stem}: {start}..{}", crops.len());
         jobs.push((path, dir, start..crops.len()));
     }
     let run = |checker: bool| -> Result<Vec<String>> {
-        let readings = engines.read(checker, &crops, &|s| println!("{s}"))?;
+        let readings = engines.read(checker, None, &crops, &|s| println!("{s}"))?;
         for (_, dir, range) in &jobs {
             let raw = range
                 .clone()
@@ -338,33 +382,66 @@ fn benchmark() -> Result<()> {
         Ok(readings)
     };
     let primary = run(false)?;
-    let checker = run(true)?;
+    let checker = (!engines.quick_read).then(|| run(true)).transpose()?;
     for (path, dir, r) in jobs {
-        let check_dir = dir.join("checker");
-        fs::create_dir_all(&check_dir)?;
-        let check = assemble(
-            &path,
-            &check_dir,
-            &crops[r.clone()],
-            &checker[r.clone()],
-            &checker[r.clone()],
-        )?;
-        fs::write(
-            dir.join("checker.txt"),
-            check
-                .units
-                .iter()
-                .map(|u| u.text.as_str())
-                .collect::<Vec<_>>()
-                .join(" "),
-        )?;
-        assemble(
-            &path,
-            &dir,
-            &crops[r.clone()],
-            &primary[r.clone()],
-            &checker[r],
-        )?;
+        let checks = checker.as_ref().map(|c| &c[r.clone()]);
+        if let Some(raw) = checks {
+            let check_dir = dir.join("checker");
+            fs::create_dir_all(&check_dir)?;
+            let check = assemble(&path, &check_dir, &crops[r.clone()], raw, Some(raw))?;
+            fs::write(
+                dir.join("checker.txt"),
+                check
+                    .units
+                    .iter()
+                    .map(|u| u.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )?;
+        }
+        assemble(&path, &dir, &crops[r.clone()], &primary[r], checks)?;
     }
+    Ok(())
+}
+
+#[test]
+fn quick_read_keeps_whole_pages_and_regions_without_flags() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for kind in ["page", "text"] {
+        let crop = (
+            Region::rectangular(kind, 0, [0, 0, 1, 1]),
+            DynamicImage::new_rgb8(1, 1),
+        );
+        let raw = ["Fixture schedule".into()];
+        assemble(Path::new("scan.png"), dir.path(), &[crop], &raw, None)?;
+        let doc = Doc::load(dir.path())?;
+        assert!(doc.quick_read);
+        assert_eq!(doc.units[0].text, raw[0]);
+        assert!(doc.units[0].flags.is_empty());
+        assert_eq!(doc.units[0].source, Some(0));
+    }
+    Ok(())
+}
+
+#[test]
+fn short_signature_blanks_need_ink() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let raw = "Signed: ___ Date: ___";
+    let read = |color| {
+        let image = image::GrayImage::from_pixel(1, 1, image::Luma([color]));
+        let crop = (Region::rectangular("text", 0, [0, 0, 1, 1]), image.into());
+        assemble(
+            Path::new("form.png"),
+            dir.path(),
+            &[crop],
+            &[raw.into()],
+            None,
+        )
+    };
+    assert_eq!(read(u8::MAX)?.units[0].text, raw);
+    assert_eq!(
+        read(0)?.units[0].text,
+        "Signed: __________ Date: __________"
+    );
     Ok(())
 }

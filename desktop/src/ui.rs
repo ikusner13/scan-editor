@@ -157,7 +157,7 @@ pub fn error_message(job: &Job, error: &str) -> &'static str {
         "A reading tool is missing. Restore it from a backup, then try again. Details shows the missing file."
     } else {
         match job {
-            Job::Collection | Job::Tips => {
+            Job::Collection | Job::QuickRead | Job::Tips => {
                 "The setting couldn’t be saved. Check that this computer allows saving files and try again."
             }
             Job::Delete => {
@@ -204,6 +204,22 @@ fn problem(s: &State, error: &str) -> El {
         error,
     ))
 }
+fn power_hint(panel: El, s: &State) -> El {
+    let Some(hint) = s.power.hint() else {
+        return panel;
+    };
+    panel.child(
+        row()
+            .w_full()
+            .items_center()
+            .gap(10.)
+            .child(label(hint).wrap())
+            .child(el().grow(1.))
+            .child(button("power-settings", "Power settings", false, |_| {
+                crate::power::settings()
+            })),
+    )
+}
 fn working(s: &State) -> El {
     let elapsed = s.started.map_or(0, |t| t.elapsed().as_secs());
     let timer = label(format!(
@@ -231,6 +247,9 @@ fn working(s: &State) -> El {
             )
         } else {
             p = p.child(timer)
+        }
+        if matches!(s.job, Job::Import(_)) {
+            p = power_hint(p, s);
         }
         if matches!(s.job, Job::Import(_) | Job::Open(_)) {
             p = p
@@ -293,7 +312,8 @@ fn working(s: &State) -> El {
     screen(details(p, s, &state.file))
 }
 fn export_options(s: &State) -> El {
-    let choice = |key: &str, name: &str, about: &str, red: bool| {
+    use crate::pdf::Copy;
+    let choice = |key: &str, name: &str, about: &str, kind: Copy| {
         row()
             .w_full()
             .items_center()
@@ -312,28 +332,44 @@ fn export_options(s: &State) -> El {
                     )
                     .child(label(about.to_owned()).wrap()),
             )
-            .child(button(key, "Save", true, move |s| s.export(red)))
+            .child(button(key, "Save", kind == Copy::Original, move |s| {
+                s.export(kind)
+            }))
     };
+    let mut panel = panel("Save as PDF")
+        .child(choice(
+            "original",
+            "Original scan with my changes",
+            "Match the original print. Changes that won’t fit appear as notes.",
+            Copy::Original,
+        ))
+        .child(choice(
+            "original-red",
+            "Original scan with changes shown in red",
+            "Cross out the old text and show the new wording beside it.",
+            Copy::OriginalRed,
+        ));
+    if s.doc.units.iter().any(|u| {
+        (!u.notes.is_empty() || u.edits().iter().any(|e| !e.fix))
+            && (u.words.is_empty() || u.words.iter().any(|w| !w.exact))
+    }) {
+        panel = panel
+            .child(label("If the position is uncertain, check the notes before sharing.").wrap());
+    }
     screen(
-        panel("Save as PDF")
-            .child(label("Choose which copy you want.").wrap())
+        panel
+            .child(label("Make a new layout instead"))
             .child(choice(
                 "clean",
-                "Clean copy",
-                "The corrected text and figures only, ready to share.",
-                false,
+                "Retyped copy",
+                "Rearrange the text and figures in your chosen order.",
+                Copy::Clean,
             ))
             .child(choice(
                 "red-pdf",
-                "Marked-up copy",
-                "Shows what you changed, plus your highlights and notes.",
-                true,
-            ))
-            .child(checkbox(
-                "attach",
-                "Also add the original scanned pages at the end",
-                s.attach,
-                |s| s.attach = !s.attach,
+                "Retyped copy with edit history",
+                "Include edits, notes and a summary in the new layout.",
+                Copy::Marked,
             ))
             .child(row().child(button("back", "Cancel", false, |s| s.options = false))),
     )
@@ -351,8 +387,10 @@ fn settings(s: &State) -> El {
         .child(label("Shows a one-line reminder about editing when you open a document.").wrap())
         .child(el().w_full().h(1.).fill(c(LINE)))
         .child(label("Reading and privacy").color(c(TEAL)))
+        .child(checkbox("quick-read","Quick read",!s.quick_read_off,State::toggle_quick_read))
+        .child(label("Skips the second reader. To check can still flag possible decimal or digit errors in the scan.").wrap())
         .child(checkbox("collect","Save my corrections to improve reading later",!s.collection_off,State::toggle_collection))
-        .child(label("Keeps a copy of the scan area and your corrected or confirmed text on this computer, never online. Unticking this stops new copies and keeps the ones already saved.").wrap());
+        .child(label("Saves reading fixes and confirmed words with the scan area on this computer. Content changes are excluded.").wrap());
     if s.correction_count == 0 {
         p = p.child(label(if s.status == "Saved corrections deleted" {
             "Saved corrections deleted."
@@ -412,7 +450,8 @@ fn home(s: &State) -> El {
                 .child(feedback_button())
                 .child(button("settings", "Settings", false, State::settings_view)),
         )
-        .child(label(s.status.clone()).wrap())
+        .child(label(s.status.clone()).wrap());
+    list = power_hint(list, s)
         .child(el().w_full().h(1.).fill(c(LINE)))
         .child(text("Recent documents").font(type_::TITLE).color(c(INK)));
     if s.recent.is_empty() {
@@ -495,12 +534,25 @@ fn unit(s: &State, i: usize, width: f32) -> El {
                 false
             })
             .on_input_change(move |s: &mut State, _| s.edit(i))
-            .on_focus_change(move |s: &mut State, focused, _| {
+            .on_focus_change(move |s: &mut State, focused, tx| {
+                if !focused {
+                    s.fixing = None;
+                }
                 if focused {
-                    s.active = Some(i)
+                    s.active = Some(i);
+                    reveal(s, i, tx)
                 }
             })
-            .on_input_selection(move |s: &mut State, _| s.active = Some(i))
+            .on_input_selection(move |s: &mut State, tx| {
+                s.active = Some(i);
+                if let Some((id, range)) = &s.fixing {
+                    let (a, b) = s.fields[i].range();
+                    if i != *id || a < range.start || b > range.end {
+                        s.fixing = None;
+                    }
+                }
+                reveal(s, i, tx)
+            })
             .spans(
                 u.notes
                     .iter()
@@ -536,11 +588,19 @@ fn unit(s: &State, i: usize, width: f32) -> El {
         .on_hover_change(move |s: &mut State, over, tx| {
             if over {
                 s.hover = Some(i);
-                tx.scroll_into_view(format!("scan-{}", s.doc.units[i].page))
+                reveal(s, i, tx)
             } else if s.hover == Some(i) {
                 s.hover = None
             }
         })
+}
+fn reveal(s: &State, i: usize, tx: &mut Tx) {
+    reveal_at(s, i, s.fields[i].range().0, tx)
+}
+fn reveal_at(s: &State, i: usize, offset: usize, tx: &mut Tx) {
+    if let Some(u) = s.doc.units.get(i).filter(|u| u.bbox.is_some()) {
+        tx.scroll_center_unless_visible_in("scans", format!("mark-{i}-{}", u.section(offset)))
+    }
 }
 fn document(s: &State, width: f32) -> El {
     let mut body = col()
@@ -567,7 +627,10 @@ fn document(s: &State, width: f32) -> El {
                         .size(inner, inner * im.h / im.w)
                         .pixels(&im.pixels)
                         .hit()
-                        .on_press(move |s: &mut State| s.active = Some(i)),
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            s.active = Some(i);
+                            reveal(s, i, tx)
+                        }),
                 );
                 i += 1;
                 continue;
@@ -621,31 +684,43 @@ fn scans(s: &State, width: f32) -> El {
         .h_full()
         .gap(12.)
         .scroll(ScrollSpec::default());
+    let marks = [
+        (s.active, true),
+        (s.hover.filter(|&h| Some(h) != s.active), false),
+    ];
     for (i, im) in s.scans.iter().enumerate() {
         let scale = width / im.w;
         let mut page = el()
             .key(format!("scan-{i}"))
             .size(width, im.h * scale)
             .pixels(&im.pixels);
-        if let Some(u) = s
-            .hover
-            .or(s.active)
-            .and_then(|i| s.doc.units.get(i))
-            .filter(|u| u.page == i)
-            && let Some([x, y, w, h]) = u.bbox
-        {
-            page = page.child(
-                el().absolute(x as f32 * scale, y as f32 * scale)
+        for (unit, filled) in marks {
+            let Some(unit) = unit else { continue };
+            let Some(u) = s.doc.units.get(unit) else {
+                continue;
+            };
+            let (a, b) = s.fields[unit].range();
+            let boxes = if filled { u.selection(a..b) } else { u.boxes() };
+            for (n, (p, [x, y, w, h])) in boxes.into_iter().enumerate() {
+                if p != i {
+                    continue;
+                }
+                let mut mark = el()
+                    .key(format!("mark-{unit}-{n}"))
+                    .absolute(x as f32 * scale, y as f32 * scale)
                     .size(w as f32 * scale, h as f32 * scale)
-                    .border(2., c(TEAL))
-                    .fill(c(TEAL).alpha(0.12)),
-            );
+                    .border(2., c(TEAL));
+                if filled {
+                    mark = mark.fill(c(TEAL).alpha(0.12))
+                }
+                page = page.child(mark);
+            }
         }
         list = list.child(page);
     }
     list
 }
-fn card(i: usize, name: String) -> El {
+fn card(i: usize, name: String, offset: usize) -> El {
     col()
         .w_full()
         .padding(12.)
@@ -655,7 +730,11 @@ fn card(i: usize, name: String) -> El {
         .child(
             label(name)
                 .hit()
-                .on_press(move |_: &mut State, tx: &mut Tx| tx.scroll_center(format!("unit-{i}"))),
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.active = Some(i);
+                    tx.scroll_center(format!("unit-{i}"));
+                    reveal_at(s, i, offset, tx)
+                }),
         )
 }
 fn sidebar(s: &State, width: f32) -> El {
@@ -667,13 +746,14 @@ fn sidebar(s: &State, width: f32) -> El {
         .min_h(0.)
         .gap(8.)
         .scroll(ScrollSpec::default());
-    if s.tab == 2 && s.doc.units.iter().any(|u| !u.flags.is_empty()) {
+    let flagged = s.doc.units.iter().any(|u| !u.flags.is_empty());
+    if s.tab == 2 && flagged {
         list = list
-            .child(label("Two readers went over this scan and disagreed on these words. Compare each one with the scan on the left, then pick the right version.").wrap())
+            .child(label("Compare each item with the scan on the left. Check important numbers even if they aren’t listed.").wrap())
     }
     let mut count = 0;
     for (i, u) in s.doc.units.iter().enumerate() {
-        let entry = || card(i, u.label(i));
+        let entry = || card(i, u.label(i), 0);
         if s.tab == 0
             && let Some(msg) = s.doc.movement(i)
         {
@@ -687,10 +767,41 @@ fn sidebar(s: &State, width: f32) -> El {
         }
         match s.tab {
             0 if u.original != u.text => {
-                count += 1;
-                list = list.child(entry().child(redline(u)).child(button(
+                let mut details = entry().child(redline(u));
+                let edits = u.edits();
+                count += edits.len();
+                for (j, e) in edits.iter().enumerate() {
+                    let old = e.old.clone();
+                    if edits.len() > 1 {
+                        details = details.child(
+                            label(format!(
+                                "{} → {}",
+                                &u.original[old.clone()],
+                                &u.text[e.new.clone()]
+                            ))
+                            .wrap(),
+                        );
+                    }
+                    details = details
+                        .child(checkbox(
+                            &format!("kind-{i}-{j}"),
+                            "Reading fix",
+                            e.fix,
+                            move |s| s.classify(i, old.clone()),
+                        ))
+                        .child(label(if e.fix {
+                            "Searchable text only"
+                        } else {
+                            "Change · visible on the saved page"
+                        }));
+                }
+                list = list.child(details.child(button(
                     &format!("undo-{i}"),
-                    "Undo this change",
+                    if edits.len() > 1 {
+                        "Undo edits in this block"
+                    } else {
+                        "Undo this edit"
+                    },
                     false,
                     move |s| s.undo(i),
                 )))
@@ -726,17 +837,21 @@ fn sidebar(s: &State, width: f32) -> El {
                                 let mut corrected = s.doc.units[i].text.clone();
                                 corrected.replace_range(range.clone(), &value);
                                 s.fields[i] = rune::TextEdit::new(&corrected);
-                                s.edit(i);
+                                s.fix(i, range.clone());
                             },
                         ));
                     }
                     list = list.child(
-                        entry()
+                        card(i, u.label_at(i, f.range.start), f.range.start)
                             .child(
-                                text(format!("Now reads “{word}”. The second reader {}.", f.alt))
-                                    .font(type_::BODY)
-                                    .wrap()
-                                    .color(c(INK)),
+                                text(if f.scan {
+                                    format!("Now reads “{word}”. {}.", f.alt)
+                                } else {
+                                    format!("Now reads “{word}”. The second reader {}.", f.alt)
+                                })
+                                .font(type_::BODY)
+                                .wrap()
+                                .color(c(INK)),
                             )
                             .child(
                                 actions
@@ -759,14 +874,11 @@ fn sidebar(s: &State, width: f32) -> El {
                                             .on_press(move |s: &mut State, tx: &mut Tx| {
                                                 s.red = false;
                                                 s.active = Some(i);
-                                                s.hover = Some(i);
+                                                s.fixing = Some((i, range.clone()));
                                                 s.fields[i].set_selection(range.start, range.end);
                                                 tx.focus(format!("unit-{i}"), false);
                                                 tx.scroll_center(format!("unit-{i}"));
-                                                tx.scroll_center(format!(
-                                                    "scan-{}",
-                                                    s.doc.units[i].page
-                                                ))
+                                                reveal(s, i, tx)
                                             })
                                     })
                                     .child(button(
@@ -786,7 +898,7 @@ fn sidebar(s: &State, width: f32) -> El {
         for e in s.doc.log.iter().rev() {
             count += 1;
             list = list.child(
-                card(e.unit, format!("{} · {}", e.kind, e.at))
+                card(e.unit, format!("{} · {}", e.kind, e.at), 0)
                     .child(label(format!("{} → {}", e.before, e.after)).wrap()),
             )
         }
@@ -795,6 +907,9 @@ fn sidebar(s: &State, width: f32) -> El {
         .iter()
         .enumerate()
     {
+        if j == 2 && s.doc.quick_read && !flagged && s.tab != 2 {
+            continue;
+        }
         tabs = tabs.child(button(&format!("tab-{j}"), *name, j == s.tab, move |s| {
             s.tab = j
         }))
@@ -805,7 +920,7 @@ fn sidebar(s: &State, width: f32) -> El {
                 [
                     "Your edits will appear here.",
                     "Select text to highlight it or add a note.",
-                    "No disagreements left to check.",
+                    "No items left to check.",
                     "Your edits, notes and checks will appear here in time order.",
                 ][s.tab],
             )
@@ -955,7 +1070,18 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         row()
             .px(16.)
             .gap(12.)
-            .child(label("ORIGINAL SCAN").w(left))
+            .child(
+                label(
+                    match s.hover.or(s.active).and_then(|i| s.doc.units.get(i)) {
+                        Some(u) if u.boxes().is_empty() => "SCAN · Position unavailable",
+                        Some(u) if u.words.iter().any(|w| !w.exact) => {
+                            "SCAN · Approximate position"
+                        }
+                        _ => "ORIGINAL SCAN",
+                    },
+                )
+                .w(left),
+            )
             .child(
                 label(if s.red {
                     "PREVIEW OF CHANGES"
@@ -978,30 +1104,33 @@ fn feedback(s: &State, f: &crate::feedback::Form) -> El {
     use crate::feedback::CATEGORIES;
     let close = |s: &mut State| s.feedback = None;
     if let Some(path) = f.saved.clone() {
-        return screen(
-            panel("Saved to Desktop — email it to Ian")
-                .child(label(path.file_name().unwrap().to_string_lossy()).wrap())
-                .child(label(
-                    "Attach this ZIP to your email. Nothing was uploaded.",
-                ))
-                .child(
-                    row()
-                        .gap(12.)
-                        .child(button("folder", "Open folder", true, move |s| {
-                            if let Err(e) = State::open_folder(&path) {
-                                crate::diagnostics::log(&crate::diagnostics::error(
-                                    &Job::Folder(path.clone()),
-                                    &e.to_string(),
-                                ));
-                                s.feedback.as_mut().unwrap().error = Some(
-                                    "Couldn’t open the folder. Look on your Desktop for the ZIP.",
-                                );
-                            }
-                        }))
-                        .child(button("done", "Done", false, close)),
-                )
-                .child(label(f.error.unwrap_or(""))),
+        let mut saved = panel("Report saved to Desktop")
+            .child(label(path.file_name().unwrap().to_string_lossy()).wrap())
+            .child(label(
+                "Attach the report from your Desktop and send it to Ian.",
+            ));
+        if let Some(notice) = f.mail_notice {
+            saved = saved.child(label(notice).wrap());
+        }
+        saved = saved.child(
+            row()
+                .gap(12.)
+                .child(button("folder", "Open folder", true, move |s| {
+                    if let Err(e) = State::open_folder(&path) {
+                        crate::diagnostics::log(&crate::diagnostics::error(
+                            &Job::Folder(path.clone()),
+                            &e.to_string(),
+                        ));
+                        s.feedback.as_mut().unwrap().error =
+                            Some("Couldn’t open the folder. Look on your Desktop for the ZIP.");
+                    }
+                }))
+                .child(button("done", "Done", false, close)),
         );
+        if let Some(error) = f.error {
+            saved = saved.child(label(error).wrap());
+        }
+        return screen(saved);
     }
     let question = "What went wrong or what would help?";
     let mut form = col()
@@ -1009,8 +1138,8 @@ fn feedback(s: &State, f: &crate::feedback::Form) -> El {
         .gap(12.)
         .child(heading("Send feedback"))
         .child(label(
-            "Nothing is uploaded by the app. Your Desktop may sync to the cloud.",
-        ))
+            "Save a ZIP and open an email draft. You decide whether to send it. Your Desktop may sync the ZIP to the cloud.",
+        ).wrap())
         .child(text(question).font(type_::TITLE).color(c(INK)))
         .child(
             text_input(&f.message, type_::BODY)
@@ -1071,7 +1200,7 @@ fn feedback(s: &State, f: &crate::feedback::Form) -> El {
     form = form
         .child(checkbox(
             "include-tech",
-            "Technical details",
+            "Extra troubleshooting details",
             f.technical,
             |s| {
                 let f = s.feedback.as_mut().unwrap();
@@ -1079,7 +1208,7 @@ fn feedback(s: &State, f: &crate::feedback::Form) -> El {
             },
         ))
         .child(label(
-            "App, computer, reading tools, recent activity and errors.",
+            "Includes the reading tool versions and recent app activity.",
         ));
     if let Some(e) = f.error {
         form = form.child(label(e).wrap());
@@ -1087,12 +1216,10 @@ fn feedback(s: &State, f: &crate::feedback::Form) -> El {
     form = form.child(
         row()
             .gap(10.)
-            .child(button(
-                "save-report",
-                "Save report",
-                true,
-                crate::feedback::save,
-            ))
+            .child(
+                button("save-report", "Save report", true, crate::feedback::save)
+                    .chain_on_press(crate::feedback::handoff),
+            )
             .child(button("cancel", "Cancel", false, close)),
     );
     let title = |name: &str| text(name.to_owned()).font(type_::TITLE).color(c(TEAL));
@@ -1106,6 +1233,15 @@ fn feedback(s: &State, f: &crate::feedback::Form) -> El {
         .fill(c(BG))
         .scroll(ScrollSpec::default())
         .child(title("Report preview · scroll to see all files"))
+        .child(title("summary.txt · also in the email draft"))
+        .child(label(f.summary.clone()).wrap())
+        .child(title("telemetry.jsonl · always included"))
+        .child(
+            label(
+                "Computer, power, reading times and errors. No scans, filenames or document text.",
+            )
+            .wrap(),
+        )
         .child(title("feedback.json"))
         .child(label(CATEGORIES[f.category]))
         .child(label(f.location.clone()).wrap())

@@ -7,13 +7,19 @@ mod grid;
 mod import;
 mod join;
 mod layout;
+mod native_text;
+mod numbers;
 mod order;
+mod original;
 mod parse;
 mod pdf;
+mod position;
+mod power;
 #[cfg(any(test, debug_assertions))]
 mod sample;
 mod setup;
 mod state;
+mod telemetry;
 mod training;
 mod ui;
 use state::State;
@@ -32,6 +38,11 @@ fn main() {
             ("feedback-saved", |s| {
                 sample::feedback(s);
                 feedback::save(s)
+            }),
+            ("feedback-no-mail", |s| {
+                sample::feedback(s);
+                feedback::save(s);
+                s.feedback.as_mut().unwrap().mail_notice = Some(feedback::COPIED)
             }),
             ("invoice", sample::editor),
             ("diagram", sample::diagram),
@@ -92,6 +103,11 @@ fn main() {
             ("move", |s| {
                 sample::editor(s);
                 s.shift(1, Some(-1))
+            }),
+            ("highlight", |s| {
+                sample::editor(s);
+                s.active = Some(28);
+                s.hover = Some(1)
             }),
             ("note", |s| {
                 sample::editor(s);
@@ -162,7 +178,7 @@ fn main() {
             }),
             ("export-error", |s| {
                 sample::error(s, "Access denied");
-                s.job = crate::state::Job::Export(false)
+                s.job = crate::state::Job::Export(pdf::Copy::Original)
             }),
             ("start", |s| {
                 sample::busy(s, "Getting ready to read");
@@ -178,6 +194,23 @@ fn main() {
                 s.step = "Step 2 of 3 · Reading the text · page 2 of 3".into();
                 s.part = Some((9, 19))
             }),
+            ("quick-reading", sample::quick_reading),
+            ("home-battery", |s| {
+                sample::sample(s);
+                s.power.battery = Some(true)
+            }),
+            ("reading-battery", |s| {
+                sample::quick_reading(s);
+                s.power.battery = Some(true)
+            }),
+            ("reading-saver", |s| {
+                sample::quick_reading(s);
+                s.power.saver = Some(true)
+            }),
+            ("reading-balanced", |s| {
+                sample::quick_reading(s);
+                s.power.best_performance = Some(false)
+            }),
             ("double-check", |s| {
                 sample::busy(s, "Reading your scan");
                 s.step = "Step 3 of 3 · Double-checking with a second reader · page 2 of 3".into();
@@ -185,7 +218,7 @@ fn main() {
             }),
             ("saving", |s| {
                 sample::busy(s, "Saving your PDF");
-                s.job = crate::state::Job::Export(false)
+                s.job = crate::state::Job::Export(pdf::Copy::Original)
             }),
             ("opening", |s| {
                 sample::busy(s, "Opening your saved document")

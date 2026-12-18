@@ -91,11 +91,46 @@ fn install(root: &Path, line: &str, archive: &Path) -> Result<PathBuf> {
     executable(&dir).context("Could not install llama-server")
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Build {
+    Vulkan,
+    Cpu,
+    Default,
+}
+impl Build {
+    fn for_release(name: &str) -> Self {
+        if name.contains("-win-vulkan-") {
+            Self::Vulkan
+        } else if name.contains("-win-cpu-") {
+            Self::Cpu
+        } else {
+            Self::Default
+        }
+    }
+    fn log(self, reader: &str, status: &str) {
+        let build = match self {
+            Self::Vulkan => "vulkan",
+            Self::Cpu => "cpu",
+            Self::Default => return,
+        };
+        crate::diagnostics::log(&format!("Read {reader} build={build} {status}"));
+    }
+    fn args(self) -> &'static [&'static str] {
+        match self {
+            Self::Vulkan => &["--device", "Vulkan0", "-ngl", "all"],
+            Self::Cpu => &["--device", "none"],
+            Self::Default => &[],
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Engines {
     pub layout: PathBuf,
     pub cancel: Arc<AtomicBool>,
-    servers: Vec<PathBuf>,
+    pub quick_read: bool,
+    servers: Vec<(Build, PathBuf)>,
     models: Vec<PathBuf>,
 }
 pub fn instruction(kind: &str, checker: bool) -> &'static str {
@@ -109,10 +144,12 @@ pub fn instruction(kind: &str, checker: bool) -> &'static str {
 impl Engines {
     pub fn setup(root: &Path, progress: &dyn Fn(Setup)) -> Result<Self> {
         let layout = root.join("layout-v4");
+        let paddle = root.join("paddle-q8");
         fs::create_dir_all(&layout)?;
+        fs::create_dir_all(&paddle)?;
         let mut status = Setup::new(root);
         let mut servers = std::env::var_os("SCAN_EDITOR_LLAMA")
-            .map(PathBuf::from)
+            .map(|path| (Build::Default, PathBuf::from(path)))
             .into_iter()
             .collect::<Vec<_>>();
         let mut models = vec![];
@@ -136,7 +173,7 @@ impl Engines {
                 verify.push((line, file.clone()));
             }
             match step {
-                0 => servers.push(install(root, line, &file)?),
+                0 => servers.push((Build::for_release(name), install(root, line, &file)?)),
                 1 => (),
                 _ => models.push(file),
             }
@@ -152,12 +189,14 @@ impl Engines {
                 bail!("Checksum failed for {}", status.file)
             }
         }
-        for dir in [root, &layout] {
+        for dir in [root, &layout, &paddle] {
             if !dir.join("installed").exists() {
                 fs::write(dir.join("installed"), b"")?
             }
         }
+        servers.sort_by_key(|(build, _)| *build != Build::Vulkan);
         Ok(Self {
+            quick_read: true,
             servers,
             models,
             layout,
@@ -165,29 +204,45 @@ impl Engines {
         })
     }
 
+    pub fn steps(&self) -> usize {
+        if self.quick_read { 2 } else { 3 }
+    }
+
     pub fn read(
         &self,
         checker: bool,
+        read: Option<&crate::telemetry::Read>,
         pages: &[(crate::layout::Region, DynamicImage)],
         progress: &dyn Fn(crate::state::Progress),
     ) -> Result<Vec<String>> {
         let (model, proj, name) = if checker {
-            (2, 3, "Step 3 of 3 · Double-checking with a second reader")
+            (
+                2,
+                3,
+                "Step 3 of 3 · Double-checking with a second reader".into(),
+            )
         } else {
-            (1, 0, "Step 2 of 3 · Reading the text")
+            (
+                1,
+                0,
+                format!("Step 2 of {} · Reading the text", self.steps()),
+            )
         };
+        let reader = if checker { "checker" } else { "primary" };
         let mut errors = vec![];
-        for path in &self.servers {
+        for (build, path) in &self.servers {
             ensure!(!self.cancel.load(Ordering::Relaxed), "Cancelled");
             progress(crate::state::Progress::new(
                 "Getting ready to read",
-                name.into(),
+                name.clone(),
                 None,
             ));
+            build.log(reader, "starting");
             let run = || -> Result<Vec<_>> {
                 let start = || {
                     Server::start(
                         path,
+                        *build,
                         &self.models[model],
                         &self.models[proj],
                         self.cancel.clone(),
@@ -210,19 +265,37 @@ impl Engines {
                         ));
                         let instruction = instruction(&region.kind, checker);
                         let short = checker && region.kind != "page" && region.kind != "table";
-                        match server.ask(image, instruction, short) {
+                        let ask = |server: &mut Server| {
+                            server.ask(image, instruction, short, |timings, image_ms| {
+                                if let Some(read) = read {
+                                    read.region(
+                                        checker,
+                                        *build,
+                                        region.page + 1,
+                                        i + 1,
+                                        timings,
+                                        image_ms,
+                                    );
+                                }
+                            })
+                        };
+                        match ask(&mut server) {
                             Ok(answer) => Ok(answer),
                             Err(e)
                                 if checker
+                                    && !(*build == Build::Vulkan && i == 0)
                                     && e.downcast_ref::<ureq::Error>().is_some_and(|e| {
                                         matches!(e, ureq::Error::StatusCode(500))
                                     }) =>
                             {
                                 // A failed multimodal slot can poison subsequent reads.
                                 // Release the process before retrying this crop on a clean slot.
+                                if let Some(read) = read {
+                                    read.failed(checker, *build, &e);
+                                }
                                 server.stop();
                                 server = start()?;
-                                server.ask(image, instruction, short)
+                                ask(&mut server)
                             }
                             Err(e) => Err(e),
                         }
@@ -230,8 +303,21 @@ impl Engines {
                     .collect()
             };
             match run() {
-                Ok(p) => return Ok(p),
-                Err(e) => errors.push(format!("{}: {e:#}", path.display())),
+                Ok(p) => {
+                    if let Some(read) = read {
+                        read.served(checker, *build);
+                    }
+                    build.log(reader, "completed");
+                    return Ok(p);
+                }
+                Err(e) => {
+                    if let Some(read) = read
+                        && !self.cancel.load(Ordering::Relaxed)
+                    {
+                        read.failed(checker, *build, &e);
+                    }
+                    errors.push(format!("{}: {e:#}", path.display()));
+                }
             }
         }
         bail!("{}", errors.join("\n"))
@@ -243,6 +329,8 @@ struct Server {
     url: String,
     key: String,
     client: ureq::Agent,
+    requests: usize,
+    image: std::sync::mpsc::Receiver<(usize, f64)>,
 }
 impl Drop for Server {
     fn drop(&mut self) {
@@ -257,7 +345,13 @@ impl Server {
     }
 }
 impl Server {
-    fn start(path: &Path, model: &Path, proj: &Path, cancel: Arc<AtomicBool>) -> Result<Self> {
+    fn start(
+        path: &Path,
+        build: Build,
+        model: &Path,
+        proj: &Path,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<Self> {
         let port = TcpListener::bind("127.0.0.1:0")?
             .local_addr()?
             .port()
@@ -269,9 +363,15 @@ impl Server {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x08000000);
         }
-        let child = cmd
+        let mut child = cmd
+            .env_remove("LLAMA_ARG_LOG_FILE")
+            .args(build.args())
             .args([
                 "--offline",
+                "--log-jsonl",
+                "--log-timestamps",
+                "-lv",
+                "4",
                 "-np",
                 "1",
                 "-c",
@@ -288,9 +388,12 @@ impl Server {
             .arg(model)
             .arg("--mmproj")
             .arg(proj)
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
+        let stdout = child.stdout.take().unwrap();
+        let (tx, image) = std::sync::mpsc::channel();
+        thread::spawn(move || crate::telemetry::image_times(stdout, tx));
         let child = Arc::new(std::sync::Mutex::new(child));
         let weak = Arc::downgrade(&child);
         thread::spawn(move || {
@@ -305,6 +408,8 @@ impl Server {
             }
         });
         let s = Self {
+            requests: 0,
+            image,
             child,
             url: format!("http://127.0.0.1:{port}"),
             key,
@@ -325,7 +430,13 @@ impl Server {
             thread::sleep(Duration::from_millis(100));
         }
     }
-    fn ask(&self, im: &DynamicImage, prompt: &str, short: bool) -> Result<String> {
+    fn ask(
+        &mut self,
+        im: &DynamicImage,
+        prompt: &str,
+        short: bool,
+        record: impl FnOnce(&Value, Option<f64>),
+    ) -> Result<String> {
         let mut png = Cursor::new(Vec::new());
         im.write_to(&mut png, image::ImageFormat::Png)?;
         let url = format!(
@@ -333,6 +444,7 @@ impl Server {
             STANDARD.encode(png.into_inner())
         );
         let body = json!({"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":url}},{"type":"text","text":prompt}]}],"temperature":0,"cache_prompt":false,"max_tokens":if short {1024} else {4096}});
+        self.requests += 1;
         let result: Value = self
             .client
             .post(format!("{}/v1/chat/completions", self.url))
@@ -340,6 +452,12 @@ impl Server {
             .send_json(body)?
             .body_mut()
             .read_json()?;
+        // One image per request. A late trace must not be charged to the next crop.
+        let image_ms = self
+            .image
+            .try_iter()
+            .find_map(|(i, ms)| (i == self.requests).then_some(ms));
+        record(&result["timings"], image_ms);
         let choice = &result["choices"][0];
         if short && choice["finish_reason"] == "length" {
             // A looping checker is no evidence of agreement. Flag the whole crop.

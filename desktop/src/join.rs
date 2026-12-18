@@ -1,5 +1,13 @@
 use crate::doc::{Join, Unit};
 
+// Layout labels a continued paragraph either way; a full-page figure may sit between its halves.
+fn prose(u: &Unit) -> bool {
+    matches!(u.kind.as_str(), "text" | "abstract")
+}
+fn figure(u: &Unit) -> bool {
+    u.figure.is_some() || matches!(u.kind.as_str(), "callouts" | "figure_title")
+}
+
 pub fn append(body: &mut Vec<Unit>, mut block: Vec<Unit>) {
     if let (Some(last), Some(first)) = (body.last(), block.first())
         && first.page > last.page
@@ -31,13 +39,15 @@ pub fn append(body: &mut Vec<Unit>, mut block: Vec<Unit>) {
                     }
                 }
             }
-        } else if last.kind == "text"
-            && first.kind == "text"
-            && !last.text.ends_with(['.', '!', '?', ':'])
+        } else if let Some(k) = body.iter().rposition(|u| !figure(u))
+            && prose(&body[k])
+            && prose(first)
+            && first.page > body[k].page
+            && !body[k].text.ends_with(['.', '!', '?', ':'])
             && first.text.starts_with(char::is_lowercase)
         {
             let first = block.remove(0);
-            let last = body.last_mut().unwrap();
+            let last = &mut body[k];
             let offset = last.text.len() + 1;
             last.joins.push(Join {
                 page: first.page,
@@ -72,4 +82,25 @@ fn keeps_one_header_and_offsets_flags() {
     let u = units.last().unwrap();
     assert_eq!(u.text, "We need more.");
     assert_eq!(&u.text[u.flags[0].range.clone()], "more.");
+    let at = u.flags[0].range.start;
+    assert_eq!(u.section(at), 1);
+    assert_eq!(u.label_at(3, at), "Page 3 · Block 4");
+}
+
+#[test]
+fn joins_a_sentence_across_a_figure_page() {
+    let read = |text: &str, kind: &str, page| crate::parse::region(text, kind, page, [1; 4]);
+    let mut units = read("the spacecraft would", "text", 0);
+    let picture = Unit {
+        kind: "image".into(),
+        page: 1,
+        figure: Some("figure-1.png".into()),
+        ..Default::default()
+    };
+    append(&mut units, vec![picture]);
+    append(&mut units, read("Fig. 3-1 Capabilities", "figure_title", 1));
+    append(&mut units, read("be launched.", "abstract", 2));
+    assert_eq!(units.len(), 3);
+    assert_eq!(units[0].text, "the spacecraft would be launched.");
+    assert_eq!(units[0].joins[0].page, 2);
 }

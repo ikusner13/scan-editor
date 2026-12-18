@@ -16,6 +16,7 @@ pub fn sample(s: &mut State) {
     doc.units[11].flags.push(crate::doc::Flag {
         range: 0..10,
         replacement: None,
+        scan: false,
         alt: "read “Demol ition”".into(),
     });
     doc.name = "Invoice · March 18, 2026".into();
@@ -62,10 +63,27 @@ fn workflow() {
     };
     click(&mut rt, "recent-0");
     assert_eq!(rt.state.doc.units[28].text, "63.00");
+    assert!(rt.state.doc.units.iter().all(|u| !u.boxes().is_empty()));
+    assert_ne!(
+        rt.state.doc.units[28].boxes(),
+        rt.state.doc.units[29].boxes()
+    );
+    click(&mut rt, "tab-2");
+    click(&mut rt, "fix-11-0");
+    for c in "Remove".chars() {
+        rt.key(KeyEvent::from(Key::Text(c.to_string())));
+        rt.frame(0.);
+    }
+    assert_eq!(rt.state.doc.units[11].fixes, [0..10]);
+    click(&mut rt, "tab-0");
+    click(&mut rt, "undo-11");
     click(&mut rt, "tab-2");
     click(&mut rt, "use-28-0");
     assert_eq!(rt.state.doc.units[28].text, "65.00");
+    assert_eq!(rt.state.doc.units[28].fixes, [0..5]);
     click(&mut rt, "tab-0");
+    click(&mut rt, "kind-28-0");
+    assert!(rt.state.doc.units[28].fixes.is_empty());
     click(&mut rt, "undo-28");
     click(&mut rt, "unit-28");
     rt.state.fields[28].set_selection(0, 5);
@@ -99,11 +117,13 @@ fn workflow() {
     click(&mut rt, "clean");
     click(&mut rt, "done");
     click(&mut rt, "export");
-    click(&mut rt, "attach");
+    click(&mut rt, "original");
+    click(&mut rt, "done");
+    click(&mut rt, "export");
     click(&mut rt, "red-pdf");
     click(&mut rt, "done");
     let dir = rt.state.dir.clone();
-    for (kind, pages) in [("clean", 1), ("redline", 2)] {
+    for (kind, pages) in [("scan", 1), ("clean", 1), ("redline", 1)] {
         let file = dir.join(format!("{kind}.pdf"));
         assert_eq!(crate::import::images(&file).unwrap().len(), pages);
     }
@@ -113,8 +133,30 @@ fn workflow() {
     click(&mut rt, "undo-28");
     assert_eq!(rt.state.doc.units[28].text, "63.00");
     click(&mut rt, "tab-2");
+    rt.state.doc.units[11].flags.push(crate::doc::Flag {
+        range: 0..10,
+        alt: "Demolition".into(),
+        scan: false,
+        replacement: None,
+    });
+    rt.frame(0.);
     click(&mut rt, "check-11-0");
     assert_eq!(rt.state.doc.log.last().unwrap().kind, "Checked");
+
+    click(&mut rt, "tab-0");
+    rt.state.doc.quick_read = true;
+    rt.state.doc.units[28].flags.push(crate::doc::Flag {
+        range: 0..5,
+        alt: "Check the decimal point against the scan".into(),
+        replacement: None,
+        scan: true,
+    });
+    rt.frame(0.);
+    click(&mut rt, "tab-2");
+    click(&mut rt, "fix-28-0");
+    assert_eq!(rt.state.fields[28].selected(), "63.00");
+    click(&mut rt, "check-28-0");
+    assert!(rt.state.doc.units[28].flags.is_empty());
 }
 
 pub fn setup(s: &mut State) {
@@ -123,7 +165,7 @@ pub fn setup(s: &mut State) {
     let mut progress = crate::setup::Setup::new(&s.root.join("demo"));
     progress.done = [progress.total[0], progress.total[1], 679000000, 0];
     progress.step = 2;
-    progress.file = "PaddleOCR-VL-1.8-GGUF-mmproj.gguf".into();
+    progress.file = "mmproj-PaddleOCR-VL-1.8-Q8_0.gguf".into();
     progress.started -= std::time::Duration::from_secs(45);
     s.started = Some(progress.started);
     s.setup_progress = progress;
@@ -134,6 +176,12 @@ pub fn busy(s: &mut State, title: &str) {
     s.status = title.into();
     s.job = crate::state::Job::Import("scan.pdf".into());
     s.started = Some(std::time::Instant::now() - std::time::Duration::from_secs(16));
+}
+#[cfg(debug_assertions)]
+pub fn quick_reading(s: &mut State) {
+    busy(s, "Reading your scan");
+    s.step = "Step 2 of 2 · Reading the text · page 2 of 3".into();
+    s.part = Some((9, 19))
 }
 pub fn error(s: &mut State, raw: &str) {
     s.fixture = true;
