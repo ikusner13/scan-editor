@@ -2819,6 +2819,7 @@ dependencies = [
  "similar",
  "tar",
  "tempfile",
+ "ttf-parser",
  "ureq",
  "uuid",
  "zip",

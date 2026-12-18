@@ -1,0 +1,275 @@
+use crate::doc::{Doc, Unit};
+use anyhow::{Result, anyhow};
+use krilla::{
+    Document,
+    color::rgb,
+    geom::{PathBuilder, Point, Rect, Size},
+    image::Image,
+    page::PageSettings,
+    paint::Fill,
+    text::{Font, TextDirection},
+};
+use similar::ChangeTag::{self, *};
+use std::{fs, path::Path};
+
+type Runs = Vec<(ChangeTag, String)>;
+const WIDTH: f32 = 612.;
+const HEIGHT: f32 = 792.;
+const LEFT: f32 = 42.;
+const BODY: f32 = WIDTH - 2. * LEFT;
+const LINE: f32 = 16.;
+struct Word {
+    x: f32,
+    w: f32,
+    tag: ChangeTag,
+    text: String,
+}
+struct Line {
+    words: Vec<Word>,
+    edges: Vec<f32>,
+    heading: bool,
+}
+struct Layout {
+    face: ttf_parser::Face<'static>,
+    lines: Vec<Line>,
+}
+
+impl Layout {
+    fn row(&mut self, cells: Vec<(f32, Runs)>, heading: bool) {
+        let mut left = LEFT;
+        let mut edges = vec![LEFT];
+        let mut words = vec![vec![]];
+        let size = if heading { 13. } else { 10. };
+        for (width, runs) in cells {
+            let mut index = 0;
+            let mut x = left + 5.;
+            for (tag, run) in runs {
+                for token in run.split_inclusive(char::is_whitespace) {
+                    let mut word = String::new();
+                    let mut w = 0.;
+                    for c in token.chars() {
+                        let advance = self
+                            .face
+                            .glyph_index(c)
+                            .and_then(|id| self.face.glyph_hor_advance(id))
+                            .unwrap_or(self.face.units_per_em())
+                            as f32
+                            * size
+                            / self.face.units_per_em() as f32;
+                        if w + advance > width - 10. && !word.is_empty() {
+                            words[index].push(Word {
+                                x: left + 5.,
+                                w,
+                                tag,
+                                text: std::mem::take(&mut word),
+                            });
+                            index += 1;
+                            if words.len() <= index {
+                                words.push(vec![])
+                            }
+                            x = left + 5.;
+                            w = 0.;
+                        }
+                        w += advance;
+                        word.push(c);
+                    }
+                    if x + w > left + width - 5. && x > left + 5. {
+                        index += 1;
+                        if words.len() <= index {
+                            words.push(vec![])
+                        }
+                        x = left + 5.;
+                    }
+                    words[index].push(Word {
+                        x,
+                        w,
+                        tag,
+                        text: word,
+                    });
+                    x += w;
+                }
+            }
+            left += width;
+            edges.push(left);
+        }
+        if edges.len() == 2 {
+            edges.clear()
+        }
+        for line in words {
+            self.lines.push(Line {
+                words: line,
+                edges: edges.clone(),
+                heading,
+            })
+        }
+    }
+    fn label(&mut self, s: impl Into<String>, heading: bool) {
+        self.row(vec![(BODY, vec![(Equal, s.into())])], heading)
+    }
+    fn page(&mut self, pdf: &mut Document, font: &Font) {
+        for lines in self.lines.chunks(((HEIGHT - 2. * LEFT) / LINE) as usize) {
+            let mut page = pdf.start_page_with(PageSettings::from_wh(WIDTH, HEIGHT).unwrap());
+            let mut surface = page.surface();
+            let mut y = LEFT;
+            for line in lines {
+                let mut rect = |x, y, w, h, color: rgb::Color| {
+                    let mut path = PathBuilder::new();
+                    if let Some(r) = Rect::from_xywh(x, y, w, h) {
+                        path.push_rect(r);
+                        surface.set_fill(Some(Fill {
+                            paint: color.into(),
+                            ..Default::default()
+                        }));
+                        surface.draw_path(&path.finish().unwrap());
+                    }
+                };
+                if line.heading {
+                    rect(LEFT, y, BODY, LINE, rgb::Color::new(224, 239, 235));
+                }
+                if !line.edges.is_empty() {
+                    let gray = rgb::Color::new(195, 207, 209);
+                    for &x in &line.edges {
+                        rect(x, y, 0.6, LINE, gray)
+                    }
+                    rect(LEFT, y + LINE - 0.5, BODY, 0.5, gray);
+                }
+                for word in &line.words {
+                    let color = ink(word.tag);
+                    if word.tag != Equal {
+                        rect(
+                            word.x,
+                            y + if word.tag == Delete { 8. } else { 14. },
+                            word.w,
+                            0.8,
+                            color,
+                        )
+                    }
+                }
+                for word in &line.words {
+                    surface.set_fill(Some(Fill {
+                        paint: ink(word.tag).into(),
+                        ..Default::default()
+                    }));
+                    surface.draw_text(
+                        Point::from_xy(word.x, y + 12.),
+                        font.clone(),
+                        if line.heading { 13. } else { 10. },
+                        word.text.trim_end(),
+                        false,
+                        TextDirection::Auto,
+                    );
+                }
+                y += LINE;
+            }
+        }
+        self.lines.clear();
+    }
+}
+fn ink(tag: ChangeTag) -> rgb::Color {
+    match tag {
+        Equal => rgb::Color::new(26, 45, 55),
+        Delete => rgb::Color::new(178, 38, 57),
+        Insert => rgb::Color::new(0, 113, 85),
+    }
+}
+fn runs(u: &Unit, red: bool) -> Runs {
+    if !red {
+        return vec![(Equal, u.text.clone())];
+    }
+    let mut r = u.diff();
+    for i in 1..r.len() {
+        if r[i].0 == Insert && r[i - 1].0 == Delete {
+            r[i - 1].1.push(' ')
+        }
+    }
+    r
+}
+pub fn export(doc: &Doc, dir: &Path, dest: &Path, red: bool, attach: bool) -> Result<()> {
+    let bytes = rune_text_fonts::fonts::default_fonts::native_inter_bytes(0);
+    let font = Font::new(bytes.to_vec().into(), 0).unwrap();
+    let mut pdf = Document::new();
+    let mut layout = Layout {
+        face: ttf_parser::Face::parse(bytes, 0).unwrap(),
+        lines: vec![],
+    };
+    let mut notes = vec![];
+    for page in 0..doc.pages {
+        if red {
+            layout.label("REDLINE   /   Changes from the scanned original", true);
+            layout.label(
+                "Struck through = removed     •     Underlined = added",
+                false,
+            );
+        }
+        let mut cells = vec![];
+        for u in doc.units.iter().filter(|u| u.page == page) {
+            if !cells.is_empty() && u.cell.is_none_or(|(_, c)| c == 0) {
+                let w = BODY / cells.len() as f32;
+                layout.row(cells.drain(..).map(|v| (w, v)).collect(), false);
+            }
+            let mut body = runs(u, red);
+            for n in &u.notes {
+                notes.push(format!("[{}] “{}”  {}", notes.len() + 1, n.quote, n.body));
+                body.push((Equal, format!(" [{}]", notes.len())));
+            }
+            if u.cell.is_some() {
+                cells.push(body)
+            } else {
+                layout.row(vec![(BODY, body)], u.title)
+            }
+        }
+        if !cells.is_empty() {
+            let w = BODY / cells.len() as f32;
+            layout.row(cells.into_iter().map(|v| (w, v)).collect(), false);
+        }
+        if page + 1 < doc.pages {
+            layout.page(&mut pdf, &font)
+        }
+    }
+    if !notes.is_empty() {
+        layout.label("Notes and highlights", true);
+        for n in notes {
+            layout.label(n, false)
+        }
+    }
+    if red {
+        layout.label("Summary of changes", true);
+        layout.row(
+            vec![
+                (150., vec![(Equal, "Location".into())]),
+                (BODY - 150., vec![(Equal, "Change".into())]),
+            ],
+            false,
+        );
+        for (i, u) in doc
+            .units
+            .iter()
+            .enumerate()
+            .filter(|(_, u)| u.text != u.original)
+        {
+            layout.row(
+                vec![
+                    (150., vec![(Equal, u.label(i))]),
+                    (BODY - 150., runs(u, true)),
+                ],
+                false,
+            );
+        }
+    }
+    layout.page(&mut pdf, &font);
+    if attach {
+        for i in 0..doc.pages {
+            let path = dir.join(format!("{i}.png"));
+            let (w, h) = image::image_dimensions(&path)?;
+            let scale = (WIDTH / w as f32).min(HEIGHT / h as f32);
+            let img = Image::from_png(fs::read(path)?.into(), true).map_err(|e| anyhow!(e))?;
+            let mut p = pdf.start_page_with(PageSettings::from_wh(WIDTH, HEIGHT).unwrap());
+            p.surface().draw_image(
+                img,
+                Size::from_wh(w as f32 * scale, h as f32 * scale).unwrap(),
+            );
+        }
+    }
+    fs::write(dest, pdf.finish().map_err(|e| anyhow!("{e:?}"))?)?;
+    Ok(())
+}
