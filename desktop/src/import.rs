@@ -1,7 +1,8 @@
 use crate::{
     doc::{Doc, doubts},
     engine::Engines,
-    grid, parse,
+    layout::{Layout, Region},
+    parse,
 };
 use anyhow::{Result, ensure};
 use image::DynamicImage;
@@ -44,69 +45,102 @@ pub fn images(path: &Path) -> Result<Vec<DynamicImage>> {
     Ok(vec![im])
 }
 
+pub fn prepare(
+    path: &Path,
+    dir: &Path,
+    layout: &mut Layout,
+) -> Result<Vec<(Region, DynamicImage)>> {
+    fs::create_dir_all(dir)?;
+    let mut crops = vec![];
+    for (page, im) in images(path)?.into_iter().enumerate() {
+        im.save(dir.join(format!("{page}.png")))?;
+        for region in layout.detect(&im, page)? {
+            let crop = region.crop(&im);
+            crops.push((region, crop));
+        }
+    }
+    ensure!(!crops.is_empty(), "No pages in PDF");
+    Ok(crops)
+}
+pub fn assemble(
+    path: &Path,
+    dir: &Path,
+    crops: &[(Region, DynamicImage)],
+    primary: &[String],
+    checks: &[String],
+) -> Result<Doc> {
+    let mut doc = Doc {
+        name: path.file_name().unwrap().to_string_lossy().into(),
+        pages: crops.last().unwrap().0.page + 1,
+        ..Default::default()
+    };
+    for (((region, _), a), b) in crops.iter().zip(primary).zip(checks) {
+        let mut units = parse::parse(a, None, Some(region.bbox()), region.page);
+        doubts(&mut units, b);
+        doc.units.extend(units);
+    }
+    doc.save(dir)?;
+    Ok(doc)
+}
 pub fn import(
     path: &Path,
     dir: &Path,
     engines: &Engines,
     progress: &dyn Fn(String),
 ) -> Result<Doc> {
-    fs::create_dir_all(dir)?;
-    let mut doc = Doc {
-        name: path.file_name().unwrap().to_string_lossy().into(),
-        ..Default::default()
-    };
-    let mut pages = vec![];
-    let mut boxes = vec![];
-    for (i, im) in images(path)?.into_iter().enumerate() {
-        im.save(dir.join(format!("{i}.png")))?;
-        let region = grid::crop(&im);
-        boxes.push(region.as_ref().map(|r| r.0));
-        pages.push((im, region.map(|r| r.1)));
-    }
-    doc.pages = pages.len();
-    ensure!(doc.pages > 0, "No pages in PDF");
-    let primary = engines.read(false, &pages, progress)?;
-    let checks = engines.read(true, &pages, progress)?;
-    for (i, ((page, crop), (check, other))) in primary.iter().zip(checks.iter()).enumerate() {
-        let mut units = parse::parse(page, crop.as_deref(), boxes[i], i);
-        let checker = parse::parse(check, other.as_deref(), boxes[i], i);
-        let plain = checker
-            .iter()
-            .map(|u| u.text.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
-        doubts(&mut units, &plain);
-        doc.units.extend(units);
-        #[cfg(test)]
-        fs::write(
-            dir.join(format!("raw-{i}.json")),
-            serde_json::to_vec_pretty(&(page, crop, check, other, plain))?,
-        )?;
-    }
-    doc.save(dir)?;
-    Ok(doc)
+    let crops = prepare(path, dir, &mut Layout::load(&engines.layout)?)?;
+    let primary = engines.read(false, &crops, progress)?;
+    let checks = engines.read(true, &crops, progress)?;
+    assemble(path, dir, &crops, &primary, &checks)
 }
-
 #[test]
-#[ignore = "requires the local GGUFs and llama-server"]
-fn benchmark() {
+#[ignore = "downloads models and runs both engines"]
+fn benchmark() -> Result<()> {
     let root = Path::new("../.runs");
-    let engines = Engines::setup(&root.join("gguf"), &|s| println!("{s}")).unwrap();
-    // SCAN_EDITOR_SAMPLES=columns,multipage.pdf picks other files from ../samples (".png" if no extension).
-    let picked = std::env::var("SCAN_EDITOR_SAMPLES").unwrap_or_else(|_| {
-        "invoice_awful,form_awful,letter_awful,invoice_rough,invoice".into()
-    });
+    let engines = Engines::setup(&root.join("gguf"), &|s| println!("{s}"))?;
+    let mut layout = Layout::load(&engines.layout)?;
+    let picked = std::env::var("SCAN_EDITOR_SAMPLES")
+        .unwrap_or_else(|_| "invoice_awful,form_awful,letter_awful,invoice_rough,invoice".into());
+    let mut jobs = vec![];
+    let mut crops = vec![];
     for file in picked.split(',') {
-        let file = if file.contains('.') { file.to_string() } else { format!("{file}.png") };
+        let file = if file.contains('.') {
+            file.into()
+        } else {
+            format!("{file}.png")
+        };
         let stem = file.rsplit_once('.').unwrap().0;
         let dir = root.join("desktop").join(stem);
-        let doc = import(
-            &Path::new("../samples").join(&file),
-            &dir,
-            &engines,
-            &|s| println!("{stem} {s}"),
-        )
-        .unwrap();
-        println!("{} units", doc.units.len());
+        let path = Path::new("../samples").join(&file);
+        let start = crops.len();
+        crops.extend(prepare(&path, &dir, &mut layout)?);
+        println!("{stem}: {start}..{}", crops.len());
+        jobs.push((path, dir, start..crops.len()));
     }
+    let run = |checker: bool| -> Result<Vec<String>> {
+        let readings = engines.read(checker, &crops, &|s| println!("{s}"))?;
+        for (_, dir, range) in &jobs {
+            let raw = range
+                .clone()
+                .map(|i| (&crops[i].0, &readings[i]))
+                .collect::<Vec<_>>();
+            fs::write(
+                dir.join(if checker { "glm.json" } else { "paddle.json" }),
+                serde_json::to_vec_pretty(&raw)?,
+            )?;
+        }
+        Ok(readings)
+    };
+    let primary = run(false)?;
+    let checker = run(true)?;
+    for (path, dir, r) in jobs {
+        assemble(
+            &path,
+            &dir,
+            &crops[r.clone()],
+            &primary[r.clone()],
+            &checker[r],
+        )?;
+    }
+    Ok(())
 }
