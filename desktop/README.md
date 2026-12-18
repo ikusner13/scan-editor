@@ -51,6 +51,37 @@ The benchmark defaults to Quick read. Set `SCAN_EDITOR_QUICK_READ=0` for the two
 
 The [PaddleOCR-VL 1.8 Q8_0 model files](https://github.com/ikusner13/scan-editor/releases/tag/models-1) were converted from the official BF16 weights with b13435. They have their own setup marker in `engines/paddle-q8`, so an existing installation fetches only those two files. The layout model, llama.cpp and GLM-OCR are unchanged.
 
+### Grade a benchmark and compare PDFs
+
+These development tools run from the repository root with the Python environment in `pyproject.toml`. PDF comparison also needs Poppler's `pdftoppm`. Keep scans, answers, exports, diffs and detailed scores in ignored local folders. Check exclusions with `git check-ignore` before adding private material. The following shell commands run the supplied samples with both readers.
+
+```sh
+mkdir -p .runs/grade
+(cd desktop && SCAN_EDITOR_QUICK_READ=0 SCAN_EDITOR_SAMPLES="$(cd ../samples && printf '%s\n' *.png multipage.pdf | paste -sd, -)" cargo test --locked benchmark -- --ignored --nocapture)
+uv run python tools/grade.py samples .runs/desktop > .runs/grade/scores.json
+uv run python tools/export_clean.py .runs/desktop/multipage .runs/grade/clean.pdf
+uv run python tools/pdf_diff.py samples/multipage.pdf .runs/grade/clean.pdf .runs/grade/diff
+```
+
+For independent answers, run `uv run python tools/grade.py ANSWERS OUTPUT`. Supply a folder of UTF-8 `NAME.json` files and either the parent of the matching `NAME/document.json` folders or one such folder. Use unedited benchmark results. Add `--details` for local error and flag text. Quick read documents have no checker score and are excluded from checker totals.
+
+Transcribe the visible scan independently. Put paragraphs in reading order and join continuations across pages. List tables after the prose, in order, with one array per row and empty strings for blank or covered cells. Use one-based pages. A minimal example follows.
+
+```json
+{
+  "body": ["Inventory"],
+  "tables": [[["Part", "Stock"], ["A", "7"]]],
+  "diagrams": [{"page": 1, "caption": "Plan", "labels": ["Outlet", "Inlet"]}],
+  "furniture": [{"page": 1, "kind": "number", "text": "1"}]
+}
+```
+
+- Character error and word recall use `bench.score` on prose and rows. Number recall keeps decimal points, signs, degrees and percentages. It treats an optional zero before a decimal and raised versus ordinary digits as equivalent. Exact cell scores retain symbols, placement and superscripts. Mismatch coordinates are zero-based table, row and column.
+- Order counts correctly ordered pairs among paragraphs and rows located at the existing `order_bench.py` cutoff of 90. Check coverage alongside it. **Whole** requires a match to one block. Diagram labels are consumed once per occurrence on their page. Captions and page furniture are separate. Leaks count extra exact furniture phrases in the body beyond legitimate repetitions.
+- **To check** recall counts distinct errors flagged, including omissions. Precision counts useful flags out of all flags, even when several point to one word. A flag can identify a missing word through its exact “also saw” suggestion. A useful flag can still suggest the wrong fix. The grader matches UTF-8 byte ranges, anchors equal word sequences and matches remaining occurrences once within the body, each grid cell, or each page's labels, captions and margins. Extra and missing words pair as substitutions within a group. Reordering is scored separately. The checker comparison ignores trailing periods, commas, colons and semicolons, optional leading decimal zeros, blank-line length and spacing in empty checkboxes, fractions and equivalent formulas. Repeated words can make attribution ambiguous.
+- `export_clean.py` calls the desktop clean exporter through a temporary test build. Choose a new output filename. To test any other exporter, pass its PDF directly to `pdf_diff.py ORIGINAL.pdf OUTPUT.pdf DIFF_FOLDER`. Both pages render at the desktop import resolution of 200 dpi unless overridden with `--dpi`. For expected edits, pass `--boxes edits.json` with a list such as `[[1,100,200,300,250]]`. Each entry is page, left, top, right, bottom in rendered pixels from the top left. Right and bottom are exclusive. Only changes inside the boxes are ignored.
+- The comparison writes `summary.json` and one PNG per page. Red marks any RGB change, blue input-only area and orange output-only area. Missing pages and page-size differences count even on blank paper. Using the same renderer on both sides allows exact comparison. Exit status is zero for identical unmasked pixels and one for differences. A reflowed export will normally differ.
+
 ### Why the table crop works
 
 On the three invoice scans a global dark-pixel test produced peaks covering 80%, 39% and 39% of the width. Comparing the ink with the paper above and below it raised the peaks to 82%, 80% and 76%. Searching slopes from −0.070 to +0.070 in steps of 0.001 covers the sample generator's ±4° skew. The detector measures local contrast over 0.4% of the page width, uses a 24-level contrast difference and requires at least three rules above 40% width. It found the grid on all three invoices and none of the six letter/form scans. It straightens the crop with the prototype's 12-pixel margin. The whole-page pass alone found 81.82% of numbers on the awful invoice. The initial unstraightened crop reached 96.97%.
