@@ -157,7 +157,7 @@ pub fn error_message(job: &Job, error: &str) -> &'static str {
         "A reading tool is missing. Restore it from a backup, then try again. Details shows the missing file."
     } else {
         match job {
-            Job::Collection | Job::Tips => {
+            Job::Collection | Job::QuickRead | Job::Tips => {
                 "The setting couldn’t be saved. Check that this computer allows saving files and try again."
             }
             Job::Delete => {
@@ -351,6 +351,8 @@ fn settings(s: &State) -> El {
         .child(label("Shows a one-line reminder about editing when you open a document.").wrap())
         .child(el().w_full().h(1.).fill(c(LINE)))
         .child(label("Reading and privacy").color(c(TEAL)))
+        .child(checkbox("quick-read","Quick read",!s.quick_read_off,State::toggle_quick_read))
+        .child(label("Skips the second reader’s double-check for faster reading. There’s no To check list.").wrap())
         .child(checkbox("collect","Save my corrections to improve reading later",!s.collection_off,State::toggle_collection))
         .child(label("Keeps a copy of the scan area and your corrected or confirmed text on this computer, never online. Unticking this stops new copies and keeps the ones already saved.").wrap());
     if s.correction_count == 0 {
@@ -795,6 +797,9 @@ fn sidebar(s: &State, width: f32) -> El {
         .iter()
         .enumerate()
     {
+        if j == 2 && s.doc.quick_read {
+            continue;
+        }
         tabs = tabs.child(button(&format!("tab-{j}"), *name, j == s.tab, move |s| {
             s.tab = j
         }))

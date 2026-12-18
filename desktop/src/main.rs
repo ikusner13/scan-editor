@@ -178,6 +178,11 @@ fn main() {
                 s.step = "Step 2 of 3 · Reading the text · page 2 of 3".into();
                 s.part = Some((9, 19))
             }),
+            ("quick-reading", |s| {
+                sample::busy(s, "Reading your scan");
+                s.step = "Step 2 of 2 · Reading the text · page 2 of 3".into();
+                s.part = Some((9, 19))
+            }),
             ("double-check", |s| {
                 sample::busy(s, "Reading your scan");
                 s.step = "Step 3 of 3 · Double-checking with a second reader · page 2 of 3".into();

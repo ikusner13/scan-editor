@@ -91,11 +91,45 @@ fn install(root: &Path, line: &str, archive: &Path) -> Result<PathBuf> {
     executable(&dir).context("Could not install llama-server")
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Build {
+    Vulkan,
+    Cpu,
+    Default,
+}
+impl Build {
+    fn for_release(name: &str) -> Self {
+        if name.contains("-win-vulkan-") {
+            Self::Vulkan
+        } else if name.contains("-win-cpu-") {
+            Self::Cpu
+        } else {
+            Self::Default
+        }
+    }
+    fn log(self, reader: &str, status: &str) {
+        let build = match self {
+            Self::Vulkan => "vulkan",
+            Self::Cpu => "cpu",
+            Self::Default => return,
+        };
+        crate::diagnostics::log(&format!("Read {reader} build={build} {status}"));
+    }
+    fn args(self) -> &'static [&'static str] {
+        match self {
+            Self::Vulkan => &["--device", "Vulkan0", "-ngl", "all"],
+            Self::Cpu => &["--device", "none"],
+            Self::Default => &[],
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Engines {
     pub layout: PathBuf,
     pub cancel: Arc<AtomicBool>,
-    servers: Vec<PathBuf>,
+    pub quick_read: bool,
+    servers: Vec<(Build, PathBuf)>,
     models: Vec<PathBuf>,
 }
 pub fn instruction(kind: &str, checker: bool) -> &'static str {
@@ -109,10 +143,12 @@ pub fn instruction(kind: &str, checker: bool) -> &'static str {
 impl Engines {
     pub fn setup(root: &Path, progress: &dyn Fn(Setup)) -> Result<Self> {
         let layout = root.join("layout-v4");
+        let paddle = root.join("paddle-q8");
         fs::create_dir_all(&layout)?;
+        fs::create_dir_all(&paddle)?;
         let mut status = Setup::new(root);
         let mut servers = std::env::var_os("SCAN_EDITOR_LLAMA")
-            .map(PathBuf::from)
+            .map(|path| (Build::Default, PathBuf::from(path)))
             .into_iter()
             .collect::<Vec<_>>();
         let mut models = vec![];
@@ -136,7 +172,7 @@ impl Engines {
                 verify.push((line, file.clone()));
             }
             match step {
-                0 => servers.push(install(root, line, &file)?),
+                0 => servers.push((Build::for_release(name), install(root, line, &file)?)),
                 1 => (),
                 _ => models.push(file),
             }
@@ -152,17 +188,23 @@ impl Engines {
                 bail!("Checksum failed for {}", status.file)
             }
         }
-        for dir in [root, &layout] {
+        for dir in [root, &layout, &paddle] {
             if !dir.join("installed").exists() {
                 fs::write(dir.join("installed"), b"")?
             }
         }
+        servers.sort_by_key(|(build, _)| *build != Build::Vulkan);
         Ok(Self {
+            quick_read: true,
             servers,
             models,
             layout,
             cancel: Default::default(),
         })
+    }
+
+    pub fn steps(&self) -> usize {
+        if self.quick_read { 2 } else { 3 }
     }
 
     pub fn read(
@@ -172,22 +214,33 @@ impl Engines {
         progress: &dyn Fn(crate::state::Progress),
     ) -> Result<Vec<String>> {
         let (model, proj, name) = if checker {
-            (2, 3, "Step 3 of 3 · Double-checking with a second reader")
+            (
+                2,
+                3,
+                "Step 3 of 3 · Double-checking with a second reader".into(),
+            )
         } else {
-            (1, 0, "Step 2 of 3 · Reading the text")
+            (
+                1,
+                0,
+                format!("Step 2 of {} · Reading the text", self.steps()),
+            )
         };
+        let reader = if checker { "checker" } else { "primary" };
         let mut errors = vec![];
-        for path in &self.servers {
+        for (build, path) in &self.servers {
             ensure!(!self.cancel.load(Ordering::Relaxed), "Cancelled");
             progress(crate::state::Progress::new(
                 "Getting ready to read",
-                name.into(),
+                name.clone(),
                 None,
             ));
+            build.log(reader, "starting");
             let run = || -> Result<Vec<_>> {
                 let start = || {
                     Server::start(
                         path,
+                        *build,
                         &self.models[model],
                         &self.models[proj],
                         self.cancel.clone(),
@@ -214,6 +267,7 @@ impl Engines {
                             Ok(answer) => Ok(answer),
                             Err(e)
                                 if checker
+                                    && !(*build == Build::Vulkan && i == 0)
                                     && e.downcast_ref::<ureq::Error>().is_some_and(|e| {
                                         matches!(e, ureq::Error::StatusCode(500))
                                     }) =>
@@ -230,7 +284,10 @@ impl Engines {
                     .collect()
             };
             match run() {
-                Ok(p) => return Ok(p),
+                Ok(p) => {
+                    build.log(reader, "completed");
+                    return Ok(p);
+                }
                 Err(e) => errors.push(format!("{}: {e:#}", path.display())),
             }
         }
@@ -257,7 +314,13 @@ impl Server {
     }
 }
 impl Server {
-    fn start(path: &Path, model: &Path, proj: &Path, cancel: Arc<AtomicBool>) -> Result<Self> {
+    fn start(
+        path: &Path,
+        build: Build,
+        model: &Path,
+        proj: &Path,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<Self> {
         let port = TcpListener::bind("127.0.0.1:0")?
             .local_addr()?
             .port()
@@ -270,6 +333,7 @@ impl Server {
             cmd.creation_flags(0x08000000);
         }
         let child = cmd
+            .args(build.args())
             .args([
                 "--offline",
                 "-np",

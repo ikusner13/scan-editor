@@ -123,7 +123,7 @@ pub fn setup(s: &mut State) {
     let mut progress = crate::setup::Setup::new(&s.root.join("demo"));
     progress.done = [progress.total[0], progress.total[1], 679000000, 0];
     progress.step = 2;
-    progress.file = "PaddleOCR-VL-1.8-GGUF-mmproj.gguf".into();
+    progress.file = "mmproj-PaddleOCR-VL-1.8-Q8_0.gguf".into();
     progress.started -= std::time::Duration::from_secs(45);
     s.started = Some(progress.started);
     s.setup_progress = progress;

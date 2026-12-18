@@ -7,7 +7,7 @@
 30929806	llama-b13435-bin-win-vulkan-x64.zip
 136832715	inference.onnx
 1482	inference.yml
-881770560	PaddleOCR-VL-1.8-GGUF-mmproj.gguf
-935768736	PaddleOCR-VL-1.8-GGUF.gguf
+597575680	mmproj-PaddleOCR-VL-1.8-Q8_0.gguf
+498318880	PaddleOCR-VL-1.8-Q8_0.gguf
 950433408	GLM-OCR-Q8_0.gguf
 484403648	mmproj-GLM-OCR-Q8_0.gguf

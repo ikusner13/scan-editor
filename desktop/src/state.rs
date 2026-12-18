@@ -22,6 +22,7 @@ pub enum Job {
     Open(PathBuf),
     Save,
     Collection,
+    QuickRead,
     Correction(usize, Option<usize>),
     Delete,
     Archive,
@@ -99,6 +100,7 @@ pub struct State {
     pub options: bool,
     pub settings: bool,
     pub collection_off: bool,
+    pub quick_read_off: bool,
     pub correction_count: usize,
     pub confirm_delete: bool,
     capture: Option<(usize, Option<usize>)>,
@@ -111,16 +113,34 @@ pub struct State {
 }
 impl State {
     pub fn init() -> Self {
-        let mut s = Self {
-            root: dirs::data_local_dir()
+        Self::from_root(
+            dirs::data_local_dir()
                 .expect("Local data directory")
                 .join("Scan Editor"),
+        )
+    }
+    fn from_root(root: PathBuf) -> Self {
+        let mut s = Self {
+            root,
             ..Default::default()
         };
+        s.quick_read_off = s.root.join("quick-read-off").exists();
         s.collection_off = s.root.join("corrections-off").exists();
         s.hide_hint = s.root.join("hide-tips").exists();
         s.home();
         s
+    }
+    pub fn toggle_quick_read(&mut self) {
+        let path = self.root.join("quick-read-off");
+        let result = if self.quick_read_off {
+            fs::remove_file(path)
+        } else {
+            fs::write(path, b"")
+        };
+        match result {
+            Ok(()) => self.quick_read_off = !self.quick_read_off,
+            Err(e) => self.fail(Job::QuickRead, e),
+        }
     }
     pub fn toggle_collection(&mut self) {
         let path = self.root.join("corrections-off");
@@ -294,6 +314,7 @@ impl State {
             Job::Import(path) => self.read(path),
             Job::Open(path) => self.open(path),
             Job::Save => self.save(),
+            Job::QuickRead => self.toggle_quick_read(),
             Job::Tips => self.toggle_hint(),
             Job::Collection => self.toggle_collection(),
             Job::Correction(i, at) => {
@@ -344,6 +365,7 @@ impl State {
         let mut engines = self.engines.clone().unwrap();
         self.cancel = Default::default();
         engines.cancel = self.cancel.clone();
+        engines.quick_read = !self.quick_read_off;
         let dir = self.root.join("documents").join(Uuid::new_v4().to_string());
         self.work(
             Job::Import(path.clone()),
@@ -584,4 +606,17 @@ impl State {
             Ok(Update::Saved(path))
         });
     }
+}
+
+#[test]
+fn quick_read_defaults_on_and_persists() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || State::from_root(dir.path().into());
+    let mut s = open();
+    assert!(!s.quick_read_off);
+    s.toggle_quick_read();
+    let mut s = open();
+    assert!(s.quick_read_off);
+    s.toggle_quick_read();
+    assert!(!open().quick_read_off);
 }

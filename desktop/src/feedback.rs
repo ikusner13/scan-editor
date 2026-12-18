@@ -47,8 +47,13 @@ fn details(s: &State) -> String {
         .step_by(2)
     {
         let mut parts = line.rsplit('/');
-        let rev = parts.nth(1).unwrap();
-        let model = parts.nth(1).unwrap();
+        let file = parts.next().unwrap();
+        let rev = parts.next().unwrap();
+        let model = if line.contains("/releases/download/") {
+            file
+        } else {
+            parts.nth(1).unwrap()
+        };
         out.push_str(&format!("{model} {rev}\n"));
     }
     let engine = include_str!("../releases.tsv")

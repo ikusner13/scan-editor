@@ -67,10 +67,10 @@ pub fn plan(root: &Path) -> Vec<(usize, &'static str, std::path::PathBuf)> {
             (
                 i,
                 l,
-                if i == 1 {
-                    root.join("layout-v4")
-                } else {
-                    root.into()
+                match i {
+                    1 => root.join("layout-v4"),
+                    2 => root.join("paddle-q8"),
+                    _ => root.into(),
                 },
             )
         })
@@ -128,4 +128,17 @@ fn every_download_has_a_size_and_partial_files_do_not_count() {
     let p = Setup::new(temp.path());
     assert_eq!(p.initial, 0);
     assert_eq!(p.summary().1, 0.);
+}
+
+#[test]
+fn updated_reader_has_its_own_offline_marker() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    std::fs::create_dir(root.join("layout-v4")).unwrap();
+    for dir in [root.to_owned(), root.join("layout-v4")] {
+        std::fs::write(dir.join("installed"), b"").unwrap();
+    }
+    for (step, _, dir) in plan(root) {
+        assert_eq!(dir.join("installed").exists(), step != 2);
+    }
 }
