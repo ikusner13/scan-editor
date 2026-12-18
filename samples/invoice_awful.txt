@@ -1,0 +1,15 @@
+INVOICE
+Invoice No. 2026-0318
+Date: March 18, 2026
+Due: April 17, 2026
+Bill to: Ortega Properties, 92 Linden Avenue, Kettering, OH 45429
+Item Description Qty Unit Amount
+101 Demolition and haul-off 1 1,250.00 1,250.00
+204 4-inch PVC drain line, per foot 38 42.50 1,615.00
+205 Cleanout fittings 3 88.00 264.00
+310 Concrete slab patch 12 65.00 780.00
+412 Plumbing inspection fee 1 175.00 175.00
+Subtotal: 4,084.00
+Sales tax (7.25%): 296.09
+Total due: 4,380.09
+Make checks payable to Harbor Point Construction LLC. Late payments accrue 1.5% interest per month.

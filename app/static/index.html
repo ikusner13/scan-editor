@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scan Editor</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="bar">
+  <strong class="brand">Scan Editor</strong>
+  <span id="docname" class="docname"></span>
+  <div class="spacer"></div>
+  <div id="doc-actions" hidden>
+    <div class="seg" role="group" aria-label="View">
+      <button id="view-edit" class="on">Edit</button>
+      <button id="view-changes">Show changes</button>
+    </div>
+    <button id="hl-btn" title="Highlight the selected text">Highlight</button>
+    <button id="note-btn" title="Add a note to the selected text">Add note</button>
+    <span class="sep"></span>
+    <label class="chk"><input type="checkbox" id="with-scan"> attach original scan</label>
+    <button id="pdf-clean">Download PDF</button>
+    <button id="pdf-redline">Download redline PDF</button>
+    <button id="home-btn" class="ghost">All documents</button>
+  </div>
+</header>
+
+<main id="home" class="home">
+  <section class="upload card">
+    <h1>Scan a document into something you can edit</h1>
+    <p>Pick a scanned page (image or PDF). It is read on this computer; nothing is uploaded anywhere else.</p>
+    <form id="upload-form">
+      <input type="file" id="file" accept="image/*,.pdf" required>
+      <div class="engines">
+        <label>Read with
+          <select id="engine"></select>
+        </label>
+        <label>Double-check with
+          <select id="checker"><option value="">(no second read)</option></select>
+        </label>
+      </div>
+      <button type="submit" id="go">Read document</button>
+      <span id="busy" hidden>Reading… the first run loads the model and can take a minute.</span>
+    </form>
+  </section>
+  <section class="card">
+    <h2>Recent documents</h2>
+    <ul id="recent"></ul>
+  </section>
+</main>
+
+<main id="editor" class="editor" hidden>
+  <section class="scan-pane" aria-label="Original scan"><div id="scans"></div></section>
+  <section class="doc-pane"><article id="doc" class="doc"></article></section>
+  <aside class="side">
+    <div class="tabs" role="tablist">
+      <button data-tab="changes" class="on">Changes <span id="n-changes" class="pill">0</span></button>
+      <button data-tab="notes">Notes <span id="n-notes" class="pill">0</span></button>
+      <button data-tab="check">To check <span id="n-check" class="pill">0</span></button>
+      <button data-tab="log">History</button>
+    </div>
+    <div id="tab-changes" class="tab"></div>
+    <div id="tab-notes" class="tab" hidden></div>
+    <div id="tab-check" class="tab" hidden></div>
+    <div id="tab-log" class="tab" hidden></div>
+  </aside>
+</main>
+
+<div id="note-dialog" class="dialog" hidden>
+  <label for="note-text">Note</label>
+  <textarea id="note-text" rows="4"></textarea>
+  <div class="row"><button id="note-save">Save note</button><button id="note-cancel" class="ghost">Cancel</button></div>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
