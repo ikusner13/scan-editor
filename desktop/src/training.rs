@@ -333,6 +333,18 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn typing_a_number_fix_keeps_the_unselected_punctuation() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut s = fixture(temp.path());
+        let unit = &mut s.doc.units[3];
+        unit.original = "63,".into();
+        unit.text = unit.original.clone();
+        s.fields[3].replace_text("65,");
+        s.fix(3, 0..2);
+        assert_eq!(s.doc.units[3].reading(0..3), "65,");
+        Ok(())
+    }
+    #[test]
     fn content_changes_never_enter_a_table_target() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path();

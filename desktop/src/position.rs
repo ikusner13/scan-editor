@@ -11,13 +11,8 @@ pub struct Word {
     pub exact: bool,
 }
 
-pub fn words(text: &str) -> Vec<Range<usize>> {
-    text.split_whitespace()
-        .map(|s| {
-            let i = s.as_ptr() as usize - text.as_ptr() as usize;
-            i..i + s.len()
-        })
-        .collect()
+fn words(text: &str) -> Vec<Range<usize>> {
+    crate::doc::words(text).map(|(r, _)| r).collect()
 }
 
 pub fn union([x, y, w, h]: BoxPx, [a, b, c, d]: BoxPx) -> BoxPx {

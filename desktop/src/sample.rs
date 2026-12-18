@@ -136,6 +136,7 @@ fn workflow() {
     rt.state.doc.units[11].flags.push(crate::doc::Flag {
         range: 0..10,
         alt: "Demolition".into(),
+        scan: false,
         replacement: None,
     });
     rt.frame(0.);

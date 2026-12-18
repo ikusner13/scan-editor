@@ -563,7 +563,15 @@ impl State {
             let unit = &mut self.doc.units[i];
             if let Some(r) = fixing {
                 for e in unit.edits() {
-                    if !e.fix && e.new.start >= r.start && e.new.end <= r.end {
+                    if e.fix || e.new.start < r.start || e.new.start > r.end {
+                        continue;
+                    }
+                    // Number flags leave trailing punctuation outside the selection.
+                    // The word diff includes it, but only unchanged marks belong to the fix.
+                    let tail = &unit.text[r.end.min(e.new.end)..e.new.end];
+                    if tail.trim_matches(['.', ',', ';', ':']).is_empty()
+                        && unit.original[e.old.clone()].ends_with(tail)
+                    {
                         unit.fixes.push(e.old)
                     }
                 }
