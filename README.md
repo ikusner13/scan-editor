@@ -19,6 +19,8 @@ The app downloads its reading tools once, about 2.73 GB. Upgrading from 0.2.0 do
 
 **Quick read** is on by default. The app finds the layout and reads the text. For a third step that double-checks the text with a second reader, turn off **Settings → Quick read** before opening a scan. This takes longer and adds a **To check** list. Saved documents keep their original reading mode.
 
+On Windows, Scan Editor shows a tip before and during reading if the laptop is on battery, battery saver is on, or Power mode is below **Best performance**. **Power settings** opens the Windows controls. Reading continues while you make changes.
+
 1. Choose **Open a scan** and pick a PDF, PNG or JPG.
 2. The scan is on the left and the editable text is in the middle. Click any text to fix it. Every edit is tracked automatically.
 3. If you used both readers, **To check** on the right lists words they disagreed on. Compare each one with the scan and pick the right version. Important numbers, names and dates are still worth checking against the paper.

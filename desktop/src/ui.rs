@@ -204,6 +204,22 @@ fn problem(s: &State, error: &str) -> El {
         error,
     ))
 }
+fn power_hint(panel: El, s: &State) -> El {
+    let Some(hint) = s.power.hint() else {
+        return panel;
+    };
+    panel.child(
+        row()
+            .w_full()
+            .items_center()
+            .gap(10.)
+            .child(label(hint).wrap())
+            .child(el().grow(1.))
+            .child(button("power-settings", "Power settings", false, |_| {
+                crate::power::settings()
+            })),
+    )
+}
 fn working(s: &State) -> El {
     let elapsed = s.started.map_or(0, |t| t.elapsed().as_secs());
     let timer = label(format!(
@@ -231,6 +247,9 @@ fn working(s: &State) -> El {
             )
         } else {
             p = p.child(timer)
+        }
+        if matches!(s.job, Job::Import(_)) {
+            p = power_hint(p, s);
         }
         if matches!(s.job, Job::Import(_) | Job::Open(_)) {
             p = p
@@ -414,7 +433,8 @@ fn home(s: &State) -> El {
                 .child(feedback_button())
                 .child(button("settings", "Settings", false, State::settings_view)),
         )
-        .child(label(s.status.clone()).wrap())
+        .child(label(s.status.clone()).wrap());
+    list = power_hint(list, s)
         .child(el().w_full().h(1.).fill(c(LINE)))
         .child(text("Recent documents").font(type_::TITLE).color(c(INK)));
     if s.recent.is_empty() {

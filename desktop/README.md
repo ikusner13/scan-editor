@@ -11,6 +11,8 @@
 7. **Show changes** compares your edits to the first computer reading. **Undo this change** restores one paragraph or cell. Choose **Save as PDF**, then **Save** next to the copy you want. **Clean copy** contains the corrected text and figures. **Marked-up copy** adds highlights, notes, marked changes and a summary. Tick **Also add the original scanned pages at the end** to include the scan. Review what you're sharing.
 8. Use **Documents** to reopen your work. Scans, notes and edit history are saved automatically in `%LOCALAPPDATA%\Scan Editor\documents`. They are ordinary files accessible to your Windows account. Choose a local folder outside OneDrive or other synced folders when exporting sensitive files.
 
+On Windows, Scan Editor shows a tip before and during reading if the laptop is on battery, battery saver is on, or Power mode is below **Best performance**. **Power settings** opens the Windows controls. Reading continues while you make changes.
+
 ## Feedback
 
 Choose **Send feedback** on the home screen, in the editor or on an error. Click a block first to identify the problem. Review the preview, choose **Save report** and email the Desktop ZIP to Ian. Scan pixels and text are off by default. The ZIP is unencrypted and Windows may sync the Desktop to OneDrive. Keep reports and replay results private.

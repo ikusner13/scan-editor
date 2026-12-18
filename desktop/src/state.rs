@@ -101,6 +101,7 @@ pub struct State {
     pub settings: bool,
     pub collection_off: bool,
     pub quick_read_off: bool,
+    pub power: crate::power::Power,
     pub correction_count: usize,
     pub confirm_delete: bool,
     capture: Option<(usize, Option<usize>)>,
@@ -298,6 +299,18 @@ impl State {
                 Update::Saved(path) => self.saved = Some(path),
             }
         }
+        #[cfg(windows)]
+        if !self.fixture
+            && (if self.busy {
+                matches!(self.job, Job::Import(_))
+            } else {
+                self.scans.is_empty() && !self.settings
+            })
+        {
+            let power = crate::power::current();
+            changed |= self.power != power;
+            self.power = power;
+        }
         changed
     }
     pub fn cancel(&mut self) {
@@ -366,6 +379,11 @@ impl State {
         self.cancel = Default::default();
         engines.cancel = self.cancel.clone();
         engines.quick_read = !self.quick_read_off;
+        #[cfg(windows)]
+        {
+            self.power = crate::power::current();
+            crate::diagnostics::log(&format!("Read {:?}", self.power));
+        }
         let dir = self.root.join("documents").join(Uuid::new_v4().to_string());
         self.work(
             Job::Import(path.clone()),

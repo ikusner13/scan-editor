@@ -10,6 +10,7 @@ mod layout;
 mod order;
 mod parse;
 mod pdf;
+mod power;
 #[cfg(any(test, debug_assertions))]
 mod sample;
 mod setup;
@@ -178,10 +179,22 @@ fn main() {
                 s.step = "Step 2 of 3 · Reading the text · page 2 of 3".into();
                 s.part = Some((9, 19))
             }),
-            ("quick-reading", |s| {
-                sample::busy(s, "Reading your scan");
-                s.step = "Step 2 of 2 · Reading the text · page 2 of 3".into();
-                s.part = Some((9, 19))
+            ("quick-reading", sample::quick_reading),
+            ("home-battery", |s| {
+                sample::sample(s);
+                s.power.battery = Some(true)
+            }),
+            ("reading-battery", |s| {
+                sample::quick_reading(s);
+                s.power.battery = Some(true)
+            }),
+            ("reading-saver", |s| {
+                sample::quick_reading(s);
+                s.power.saver = Some(true)
+            }),
+            ("reading-balanced", |s| {
+                sample::quick_reading(s);
+                s.power.best_performance = Some(false)
             }),
             ("double-check", |s| {
                 sample::busy(s, "Reading your scan");

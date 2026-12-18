@@ -135,6 +135,12 @@ pub fn busy(s: &mut State, title: &str) {
     s.job = crate::state::Job::Import("scan.pdf".into());
     s.started = Some(std::time::Instant::now() - std::time::Duration::from_secs(16));
 }
+#[cfg(debug_assertions)]
+pub fn quick_reading(s: &mut State) {
+    busy(s, "Reading your scan");
+    s.step = "Step 2 of 2 · Reading the text · page 2 of 3".into();
+    s.part = Some((9, 19))
+}
 pub fn error(s: &mut State, raw: &str) {
     s.fixture = true;
     s.problem = Some(raw.into());
