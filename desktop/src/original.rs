@@ -169,8 +169,24 @@ fn inherited<'a>(pdf: &'a Document, mut id: ObjectId, key: &[u8]) -> Option<&'a 
     }
     None
 }
+mod digital;
 mod layers;
 mod notes;
+mod scan;
+
+enum Mark {
+    Note,
+    Red,
+    Replacement(String),
+}
+
+struct Replacement {
+    rect: BoxPx,
+    old: String,
+    new: String,
+    note: String,
+    applied: bool,
+}
 
 struct Page {
     id: ObjectId,
@@ -180,9 +196,12 @@ struct Page {
     content: String,
     annots: Vec<Object>,
     digital: bool,
+    blend: bool,
+    changes: Vec<Replacement>,
+    search: Vec<(BoxPx, [f32; 4], String)>,
     occupied: Vec<[f32; 4]>,
-    labels: Vec<(BoxPx, String)>,
-    margin_notes: Vec<(String, bool)>,
+    labels: Vec<(BoxPx, String, Mark)>,
+    margin_notes: Vec<(String, Mark)>,
 }
 impl Page {
     fn new(pdf: &Document, id: ObjectId, w: f32, h: f32) -> Result<Self> {
@@ -218,6 +237,9 @@ impl Page {
             content: String::new(),
             annots: vec![],
             digital: false,
+            blend: false,
+            changes: vec![],
+            search: vec![],
             occupied: vec![],
             labels: vec![],
             margin_notes: vec![],
@@ -237,7 +259,7 @@ impl Page {
         font: &mut Font,
         rect: [f32; 4],
         body: &str,
-        change: bool,
+        mark: Mark,
     ) -> Result<()> {
         let [x, y, w, h] = rect;
         let [a, b] = self.point(x, y);
@@ -275,7 +297,7 @@ impl Page {
             writeln!(ap, "/Marker gs 1 0.87 0.2 rg {x} {y} {w} {h} re f")?;
         } else {
             obj.set("Subtype", "FreeText");
-            if change {
+            if matches!(mark, Mark::Red) {
                 obj.set(
                     "DA",
                     Object::string_literal("/Helv 10 Tf 0.82 0.04 0.10 rg"),
@@ -286,6 +308,22 @@ impl Page {
                 obj.set("DA", Object::string_literal("/Helv 10 Tf 0 g"));
                 obj.set("C", vec![1.into(), 0.96.into(), 0.7.into()]);
                 writeln!(ap, "1 0.96 0.7 rg {x} {y} {w} {h} re f 0.14 0.12 0.05 rg")?;
+            }
+            // PDFium does not index FreeText. On digital pages the source
+            // word is still printed, so index the replacement at the note.
+            if self.digital
+                && let Mark::Replacement(value) = mark
+                && !value.is_empty()
+                && let Some(start) = body.rfind(&value)
+            {
+                let scale = (w - h * 0.4) / font.width(body);
+                let left = x + h * 0.2 + font.width(&body[..start]) * scale;
+                font.text(
+                    &mut self.content,
+                    &value,
+                    [left, y + h * 0.1, font.width(&value) * scale, h * 0.8],
+                    true,
+                )?;
             }
             font.text(
                 &mut ap,
@@ -508,10 +546,32 @@ impl Page {
     ) -> Result<()> {
         let words: Vec<_> = u.words.iter().filter(|w| w.page == page).collect();
         if words.is_empty() {
+            if self.blend && u.page == page && u.words.is_empty() {
+                for edit in u.edits().into_iter().filter(|e| !e.fix) {
+                    let change = format!(
+                        "“{}” → “{}”",
+                        u.original[edit.old].trim(),
+                        u.text[edit.new.clone()].trim()
+                    );
+                    let label = match u.cell {
+                        Some((r, c)) => format!("{} — {change}", cell_name(doc, u, r, c)),
+                        None => change,
+                    };
+                    self.margin_notes
+                        .push((label, Mark::Replacement(u.text[edit.new].trim().into())));
+                }
+            }
             return Ok(());
         }
         let edits = u.edits();
         if !self.digital {
+            let mut search = edits.clone();
+            if self.blend {
+                for e in &mut search {
+                    e.fix = true;
+                }
+            }
+            let edits = &search;
             // Include the corrected reading exactly once, even for a multiword fix.
             let mut runs: Vec<(BoxPx, String)> = vec![];
             for (i, w) in words.iter().enumerate() {
@@ -525,7 +585,7 @@ impl Page {
                     |next| next.range.start,
                 );
                 let range = w.range.start..end;
-                let value = u.reading_in(range, &edits).trim().to_owned();
+                let value = u.reading_in(range, edits).trim().to_owned();
                 let mut rect = w.rect;
                 if let Some(e) = edits
                     .iter()
@@ -550,13 +610,7 @@ impl Page {
                 }
             }
             for (r, text) in runs {
-                let [x, y, w, h] = r.map(|n| n as f32);
-                font.text(
-                    &mut self.content,
-                    &text,
-                    [x, y, w, h.min(self.w / 24.)],
-                    true,
-                )?;
+                self.search.push((r, r.map(|n| n as f32), text));
             }
         }
         for e in edits.iter().filter(|e| !e.fix) {
@@ -584,6 +638,41 @@ impl Page {
             let old = u.original[e.old.clone()].trim();
             let exact = marked.iter().all(|w| w.exact);
             let anchor = marked[0].rect;
+            if self.blend {
+                let description = if insertion {
+                    format!(
+                        "Insert “{value}” near “{}”",
+                        &u.original[marked[0].range.clone()]
+                    )
+                } else if value.is_empty() {
+                    format!("Delete “{old}”")
+                } else {
+                    format!("“{old}” → “{value}”")
+                };
+                let note = if let Some((row, col)) = u.cell {
+                    format!("{} — {description}", cell_name(doc, u, row, col))
+                } else {
+                    description
+                };
+                if !exact || insertion || marked.len() != 1 {
+                    self.margin_notes.push((note, Mark::Replacement(value)));
+                    continue;
+                }
+                let range = marked[0].range.clone();
+                let new_range = Unit::current_range(range.clone(), &edits);
+                let original = &u.original[range];
+                let replacement = u.text[new_range].trim();
+                if !self.changes.iter().any(|c| c.rect == anchor) {
+                    self.changes.push(Replacement {
+                        rect: anchor,
+                        old: original.into(),
+                        new: replacement.into(),
+                        note,
+                        applied: false,
+                    });
+                }
+                continue;
+            }
             writeln!(self.content, "0.82 0.04 0.10 RG 0.82 0.04 0.10 rg")?;
             let cell_label = if u.cell.is_some() && exact && !value.is_empty() {
                 self.cell_label(anchor)
@@ -594,7 +683,7 @@ impl Page {
                 && (!exact || (!value.is_empty() && cell_label.is_none()))
             {
                 let text = format!("{} — “{old}” → “{value}”", cell_name(doc, u, row, col));
-                self.margin_notes.push((text, true));
+                self.margin_notes.push((text, Mark::Red));
                 if !exact {
                     continue;
                 }
@@ -642,7 +731,7 @@ impl Page {
                 && selected.iter().any(|w| !w.exact)
             {
                 let text = format!("{} · {} {}", cell_name(doc, u, row, col), n.quote, n.body);
-                self.margin_notes.push((text, false));
+                self.margin_notes.push((text, Mark::Note));
                 continue;
             }
             let mut rects: Vec<BoxPx> = vec![];
@@ -657,11 +746,11 @@ impl Page {
                 }
             }
             if !n.body.is_empty() {
-                self.labels.push((rects[0], n.body.clone()));
+                self.labels.push((rects[0], n.body.clone(), Mark::Note));
             }
             for r in rects {
                 let rect = r.map(|v| v as f32);
-                self.annotate(pdf, font, rect, "", false)?;
+                self.annotate(pdf, font, rect, "", Mark::Note)?;
                 self.occupied.push(rect);
             }
         }
@@ -670,18 +759,43 @@ impl Page {
 }
 
 pub fn export(doc: &Doc, dir: &Path, dest: &Path) -> Result<()> {
+    save(doc, dir, dest, true)
+}
+
+pub fn export_red(doc: &Doc, dir: &Path, dest: &Path) -> Result<()> {
+    save(doc, dir, dest, false)
+}
+
+fn save(doc: &Doc, dir: &Path, dest: &Path, blend: bool) -> Result<()> {
     let mut pdf = background(doc, dir)?;
     let mut updated = doc.clone();
-    let mut digital = crate::native_text::locate(&mut updated, dir)?;
-    let doc = &updated;
+    let path = dir.join("original.pdf");
+    let source = if path.exists() {
+        Some(hayro::hayro_syntax::Pdf::new(std::fs::read(path)?)?)
+    } else {
+        None
+    };
+    let cache = hayro::hayro_interpret::InterpreterCache::new();
     let mut font = Font::new(&mut pdf);
     for (i, id) in pdf.get_pages().into_values().enumerate() {
         let png = dir.join(format!("{i}.png"));
         let (w, h) = image::image_dimensions(&png)?;
         let mut page = Page::new(&pdf, id, w as f32, h as f32)?;
-        page.digital = layers::strip_ocr(&mut pdf, id)? || digital[i].is_some();
+        page.blend = blend;
+        let native = source.as_ref().and_then(|p| p.pages().get(i));
+        let capture = blend
+            && doc
+                .units
+                .iter()
+                .any(|u| u.words.iter().any(|w| w.page == i) && u.edits().iter().any(|e| !e.fix));
+        let mut text = native
+            .map(|p| crate::native_text::inspect(p, &cache, capture))
+            .unwrap_or_default();
+        let digital = text.locate(&mut updated, i);
+        let doc = &updated;
+        page.digital = layers::strip_ocr(&mut pdf, id)? || digital.is_some();
         // Estimated blank cells must not crowd a replacement off the page.
-        page.occupied = digital[i].take().unwrap_or_else(|| {
+        page.occupied = digital.unwrap_or_else(|| {
             doc.units
                 .iter()
                 .flat_map(|u| &u.words)
@@ -694,6 +808,26 @@ pub fn export(doc: &Doc, dir: &Path, dest: &Path) -> Result<()> {
             if u.figure.is_none() {
                 page.unit(&mut pdf, &mut font, doc, u, i)?;
             }
+        }
+        if !page.changes.is_empty() {
+            if let Some(native) = native.filter(|_| page.digital) {
+                digital::replace(&mut pdf, &mut page, native, &text, &png)?;
+            } else {
+                scan::replace(&mut pdf, &mut page, doc, i, text.scan.take(), &png)?;
+            }
+            for c in page.changes.drain(..) {
+                if !c.applied {
+                    page.labels.push((c.rect, c.note, Mark::Replacement(c.new)));
+                }
+            }
+        }
+        for (_, [x, y, w, h], value) in page.search.drain(..) {
+            font.text(
+                &mut page.content,
+                &value,
+                [x, y, w, h.min(page.w / 24.)],
+                true,
+            )?;
         }
         page.write_labels(&mut pdf, &mut font, &png, printed)?;
         page.write_margin_notes(&mut pdf, &mut font)?;
@@ -746,7 +880,7 @@ mod tests {
         let path = dir.join("scan.pdf");
         image::RgbImage::from_pixel(180, 80, image::Rgb([243, 242, 241]))
             .save(dir.join("0.png"))?;
-        export(&doc, dir, &path)?;
+        export_red(&doc, dir, &path)?;
         let pdf = Document::load(&path)?;
         let text = pdf.extract_text(&[1])?;
         assert!(text.contains("65") && !text.contains("63"), "{text}");
@@ -760,7 +894,7 @@ mod tests {
             body: "Check amount".into(),
         });
         doc.edit(0, "Cost 65 tomorrow".into(), false);
-        export(&doc, dir, &path)?;
+        export_red(&doc, dir, &path)?;
         let marked = Document::load(&path)?;
         let page = marked.get_pages()[&1];
         let annotations = marked.get_page_annotations(page)?;

@@ -13,13 +13,17 @@
 
 On Windows, Scan Editor shows a tip before and during reading if the laptop is on battery, battery saver is on, or Power mode is below **Best performance**. **Power settings** opens the Windows controls. Reading continues while you make changes.
 
-## Save as PDF
+## Saving a PDF
 
-Choose **Original scan with my changes** to keep the page layout. On scanned pages, search, select and copy use a new invisible text layer with reading fixes applied. This replaces any previous invisible OCR. Pages with visible PDF text keep their existing searchable text, and the editor uses its printed glyphs for positioning. Reading fixes on those pages apply to the transcript and retyped copies only. Changes strike the scanned wording in red and put the replacement nearby. Selecting words in the editor shows the corresponding area. Where a word is uncertain the editor warns you and a change outlines the area with a label. Uncertain table cells get a printable margin note with the row name and column headings, without a mark on the table. If a confirmed cell has no room for a replacement, the strike stays on the cell and the new text goes in the margin. Notes are grouped together when space allows. Review these marks before sharing. A strike does not hide information.
+Choose **Original scan with my changes** to replace words and numbers in place. The editor uses the PDF’s own print or copies letters and digits from the scan. A longer word can use clear space on the same line. When the position is uncertain or the replacement won’t fit, a printable note explains the change. Check the notes before sharing.
 
-Highlights and notes are PDF Highlight and FreeText annotations with printable appearances. Use a viewer that supports comments and include markups when printing. **Retyped copy** and **Retyped copy with edit history** generate new layouts. Only these copies follow moves in the editor.
+Choose **Original scan with changes shown in red** to cross out the old wording and show the new wording nearby. An uncertain change gets an outline and label. An uncertain table cell gets a margin note naming the row and column. **Changes** and **History** stay available in the editor whichever copy you save.
 
-New PDF imports keep the original PDF in the local document folder. Existing projects use their saved page images. To preserve higher-resolution PDF originals in an older project, import the PDF again as a new document. Existing edits without an edit type default to changes. Review them before exporting. A PDF can already contain text, annotations or metadata. The original-page export preserves them, so pre-existing searchable text can appear alongside the new reading.
+Both options keep notes and highlights as editable PDF comments. Include comments when printing. On scans the invisible text replaces any earlier invisible OCR. Search and copy include reading fixes without changing the paper. The default copy also includes your content changes in that text. Pages with visible PDF text use the printed text for search. Reading fixes on those pages apply to the transcript and retyped copies. Neither export is a redaction tool.
+
+**Retyped copy** lays out the edited text and figures in your chosen order. **Retyped copy with edit history** adds the edits, notes and a summary to that layout. Moving blocks affects only these two copies.
+
+New PDF imports keep the original PDF in the local document folder. Older projects use their saved page images. To preserve a higher-resolution original in an older project, import the PDF again as a new document. Existing edits without an edit type default to changes.
 
 ## Feedback
 
@@ -108,7 +112,20 @@ On the three invoice scans a global dark-pixel test produced peaks covering 80%,
 
 The layout model separates text, tables, drawings, page numbers and running headers. It proposes reading order. Click a paragraph, table cell or diagram and choose **Move block up** or **Move block down** to adjust it. Headers and footers are editable at the end of the transcript and exported on their source pages. Simple single-page scans get a whole-page reading with a second pass over a wide grid when available. The grid detector handles one wide ruled region per page. Narrow, borderless, heavily skewed or separated tables may stay as lines or be combined. Whole-page HTML, OTSL and aligned rows are parsed when available. Only matching rows are replaced so a subtotal outside the crop remains. The editor estimates the scan positions of words and cells from the stored pixels, including whole-page readings. It finds the page skew, projects dark strokes into lines, removes table rules and aligns gaps against the widths of the words. The matching thresholds were calibrated on the supplied scans and their rough variants. Short, faint words, merged cells, handwriting and diagram labels may only get an approximate position. No extra model or download is required.
 
-The PDF reader renders at 200 dpi. The generation settings follow the prototype (temperature zero and 4,096 output tokens). With Quick read off, the second reader uses up to 1,024 tokens on small regions. If it runs out, the app flags the primary reading for review. Other truncated responses fail the import. Large documents and model loading can require substantial memory. The original-page exporter uses lopdf to retain the input PDF page streams, add render-mode 3 text with an embedded Inter font and Unicode map, and append annotation appearances. For images it embeds all the saved pixels losslessly at the working scale of 200 dpi. The retyped copies use Krilla and US Letter. Characters outside the font's coverage may be missing.
+The PDF reader renders at 200 dpi. The generation settings follow the prototype (temperature zero and 4,096 output tokens). With Quick read off, the second reader uses up to 1,024 tokens on small regions. If it runs out, the app flags the primary reading for review. Other truncated responses fail the import. Large documents and model loading can require substantial memory. The original-page exporter uses lopdf to edit page streams, add render-mode 3 text with an embedded Inter font and Unicode map, and append annotation appearances. For images it embeds all the saved pixels losslessly at the working scale of 200 dpi. The retyped copies use Krilla and US Letter. Characters outside the font's coverage may be missing.
+
+### Checking in-place replacements
+
+From the repository root, run the following with Poppler, Pillow and NumPy installed.
+
+```sh
+(cd desktop && SCAN_EDITOR_PDF_FIXTURES="$PWD/../.runs/print" cargo test --locked original::fixtures)
+python tools/print_match.py .runs/print
+```
+
+The test renders the 400 dpi CCITT typewriter and PDFium Helvetica table fixtures with Poppler. It checks exact pixel equality outside the predefined edit boxes and saves before-and-after crops and `metrics.json`. Each triple gives the result and the observed minimum and maximum among unchanged words on the same line and paper tone. Height, lowercase body height, horizontal stroke width and baseline displacement use pixels. Darkness is 255 minus median ink intensity. Paper tone and noise are the mean and standard deviation of the blank strips above and below each word. Numbers have no lowercase height.
+
+The editor pairs Hayro’s positioned glyphs with the source PDF text commands, substitutes the new codes and restores the advance before the next word. For a missing code it tries a matching standard Helvetica, Times or Courier style. On an upright single-image scan, the editor samples the source pixels, borrows paper beside the line and reuses separated characters. A missing printable ASCII character uses fitted Courier. The editor preserves binary scans as one bit per pixel. It can reduce character spacing only as far as the closest measured centers on that line. The longer-word fixture has a median pitch of 40 pixels and a minimum of 39. Digital text keeps the original font metrics. Complex text streams, inseparable letters, uncertain positions, insertions and changes spanning multiple source words can produce notes instead.
 
 ### Check scan placement
 

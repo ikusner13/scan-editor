@@ -28,7 +28,7 @@ On Windows, Scan Editor shows a tip before and during reading if the laptop is o
 3. Look for **To check** on the right. It lists possible number errors and, if you used both readers, words they disagreed on. Compare each item with the scan. Always check important numbers, names and dates against the paper, even when there are no warnings.
 4. Normal edits are **Changes**. If you’re fixing a misread word, tick **Reading fix** beside that edit in **Changes**. **Use** and **Type a fix** in **To check** do that for you.
 5. Select text to see where it is on the scan, highlight it or add a note. Review any approximate positions.
-6. Choose **Save as PDF → Original scan with my changes** to keep the scanned pages. Changes appear in red. Reading fixes correct the text you can search and copy without marking the paper.
+6. Choose **Save as PDF → Original scan with my changes** to keep the scanned pages. Changes match the original print where possible. Reading fixes correct the text you can search and copy without marking the paper.
 
 Your documents are saved on your computer, in `%LOCALAPPDATA%\Scan Editor\documents`. Reopen them with **Documents**.
 
@@ -124,9 +124,10 @@ flowchart TB
 
 ### Saving a PDF
 
-- **Original scan with my changes** keeps each scanned page in place. A red line crosses out old wording and the new wording appears nearby. If a table cell is uncertain, a margin note names its row and column. Other uncertain changes get a red outline and label. The old text stays readable. Never use this as redaction.
-- Notes and highlights are printable PDF comments. Choose the option to print comments in your PDF viewer.
-- **Retyped copy** makes a new layout with edited text and figures. **Retyped copy with edit history** also shows edits, notes and a summary. Moving blocks changes these copies only.
+- **Original scan with my changes** replaces words and numbers in place, matching the original print. If the wording won’t fit or its position is uncertain, look for a note explaining the change. Check the PDF before sharing.
+- **Original scan with changes shown in red** crosses out the old wording and shows the new wording nearby. Choose this to see the changes on paper. You can always review **Changes** and **History** in the editor.
+- Both keep notes and highlights as printable PDF comments. Turn on printing comments in your PDF viewer. Neither option is for redacting confidential information.
+- **Retyped copy** lays out the edited text and figures again in your chosen order. **Retyped copy with edit history** includes the edits, notes and a summary. Moving blocks changes only these two copies.
 
 ### Where things are kept
 

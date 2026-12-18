@@ -336,14 +336,25 @@ fn export_options(s: &State) -> El {
                 s.export(kind)
             }))
     };
-    let mut panel=panel("Save as PDF")
-        .child(choice("original","Original scan with my changes",
-            "Keep the scanned pages. Changes appear in red. Reading fixes only correct the searchable text. Notes and highlights stay editable.", Copy::Original));
+    let mut panel = panel("Save as PDF")
+        .child(choice(
+            "original",
+            "Original scan with my changes",
+            "Match the original print. Changes that won’t fit appear as notes.",
+            Copy::Original,
+        ))
+        .child(choice(
+            "original-red",
+            "Original scan with changes shown in red",
+            "Cross out the old text and show the new wording beside it.",
+            Copy::OriginalRed,
+        ));
     if s.doc.units.iter().any(|u| {
         (!u.notes.is_empty() || u.edits().iter().any(|e| !e.fix))
             && (u.words.is_empty() || u.words.iter().any(|w| !w.exact))
     }) {
-        panel=panel.child(label("Some positions are approximate. Uncertain cells get a margin note with the row and column. Other changes get an outline and label.").wrap());
+        panel = panel
+            .child(label("If the position is uncertain, check the notes before sharing.").wrap());
     }
     screen(
         panel
@@ -351,13 +362,13 @@ fn export_options(s: &State) -> El {
             .child(choice(
                 "clean",
                 "Retyped copy",
-                "Edited text and figures in your chosen order, without marks.",
+                "Rearrange the text and figures in your chosen order.",
                 Copy::Clean,
             ))
             .child(choice(
                 "red-pdf",
                 "Retyped copy with edit history",
-                "A new layout showing all edits, notes and a summary.",
+                "Include edits, notes and a summary in the new layout.",
                 Copy::Marked,
             ))
             .child(row().child(button("back", "Cancel", false, |s| s.options = false))),
@@ -781,7 +792,7 @@ fn sidebar(s: &State, width: f32) -> El {
                         .child(label(if e.fix {
                             "Searchable text only"
                         } else {
-                            "Change · marked in red on the scan"
+                            "Change · visible on the saved page"
                         }));
                 }
                 list = list.child(details.child(button(

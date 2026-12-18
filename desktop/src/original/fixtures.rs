@@ -1,5 +1,8 @@
 use super::*;
-use crate::doc::Note;
+use crate::{
+    doc::Note,
+    pdf::Copy::{Original, OriginalRed},
+};
 use lopdf::content::Content;
 
 // Exercise actual PDF streams, including state crossing a stream boundary.
@@ -24,11 +27,17 @@ fn source(dir: &Path, content: &[&str]) -> Result<(Document, ObjectId)> {
     Ok((pdf, id))
 }
 
-fn run(dir: &Path, mut pdf: Document, doc: &Doc, name: &str) -> Result<Document> {
+fn run(
+    dir: &Path,
+    mut pdf: Document,
+    doc: &Doc,
+    name: &str,
+    kind: crate::pdf::Copy,
+) -> Result<Document> {
     let src = dir.join("original.pdf");
     let out = dir.join("out.pdf");
     pdf.save(&src)?;
-    export(doc, dir, &out)?;
+    crate::pdf::export(doc, dir, &out, kind)?;
     if let Some(path) = std::env::var_os("SCAN_EDITOR_PDF_FIXTURES") {
         let dest = Path::new(&path).join(name);
         std::fs::create_dir_all(&dest)?;
@@ -68,7 +77,7 @@ fn replace_old_ocr_only() -> Result<()> {
     pdf.get_dictionary_mut(id)?.get_mut(b"Resources")?.as_dict_mut()?.set("Font",dictionary!{"F"=>dictionary!{"Type"=>"Font","Subtype"=>"Type1","BaseFont"=>"Helvetica"}});
     pdf.add_page_contents(id, b"\nq BT /F 14 Tf 30 80 Td 3 Tr\n".to_vec())?;
     pdf.add_page_contents(id, b"[(maneuvering ) 0 (100 down)] TJ ET Q\n".to_vec())?;
-    let out = run(dir, pdf, &doc, "ocr")?;
+    let out = run(dir, pdf, &doc, "ocr", Original)?;
     let text = out.extract_text(&[1])?;
     assert_eq!(text.matches("maneuvering").count(), 1, "{text}");
     assert!(text.contains("10°") && !text.contains("100"), "{text}");
@@ -115,7 +124,7 @@ fn digital_table_repeated_value_and_blank_cells() -> Result<()> {
     let im = crate::import::images(&path)?.remove(0).into_rgba8();
     im.save(tmp.path().join("0.png"))?;
     doc.locate(0, im.width(), im.height(), im.as_raw());
-    let plain = run(tmp.path(), pdf.clone(), &doc, "digital")?;
+    let plain = run(tmp.path(), pdf.clone(), &doc, "digital", Original)?;
     let count = |doc: &Doc| {
         doc.units
             .iter()
@@ -131,7 +140,7 @@ fn digital_table_repeated_value_and_blank_cells() -> Result<()> {
     );
     assert_eq!(count(&doc), 84);
     doc.units[30].text = "0.0030".into();
-    let out = run(tmp.path(), pdf, &doc, "table")?;
+    let out = run(tmp.path(), pdf, &doc, "table", OriginalRed)?;
     let content = out.get_page_content(out.get_pages()[&1]);
     let ops = lopdf::content::Content::decode_strict(&content)?.operations;
     assert!(
@@ -174,6 +183,7 @@ fn append_to_direct_and_indirect_annotations() -> Result<()> {
             pdf,
             &doc,
             if indirect { "indirect" } else { "direct" },
+            Original,
         )?;
         let (ref_id, obj) = out.dereference(out.get_dictionary(id)?.get(b"Annots")?)?;
         let a = obj.as_array()?;
@@ -225,11 +235,11 @@ fn scanned_table_does_not_shift_a_value_across_a_blank_cell() -> Result<()> {
     let word = &doc.units[5].words[0];
     assert!(word.exact && word.rect[0] > 600, "{word:?}");
     doc.units[5].text = "0.0030".into();
-    run(tmp.path(), scan.clone(), &doc, "scanned-cell")?;
+    run(tmp.path(), scan.clone(), &doc, "scanned-cell", OriginalRed)?;
     doc.units[4].original = "999".into();
     doc.units[4].text = "999".into();
     doc.locate(0, im.width(), im.height(), im.as_raw());
-    let out = run(tmp.path(), scan, &doc, "margin")?;
+    let out = run(tmp.path(), scan, &doc, "margin", OriginalRed)?;
     let id = out.get_pages()[&1];
     let notes = out.get_page_annotations(id)?;
     assert_eq!(notes.len(), 1);
@@ -268,7 +278,7 @@ fn hidden_and_visible_uses_of_a_shared_form() -> Result<()> {
         .as_dict_mut()?
         .set("Label", form);
     pdf.get_dictionary_mut(id)?.set("Resources", resources);
-    let out = run(tmp.path(), pdf, &super::tests::fixture(), "form")?;
+    let out = run(tmp.path(), pdf, &super::tests::fixture(), "form", Original)?;
     let objects = out.get_dict_in_dict(
         out.get_dict_in_dict(out.get_dictionary(id)?, b"Resources")?,
         b"XObject",
@@ -343,7 +353,27 @@ fn pdfium_datasheet() -> Result<()> {
         assert_eq!(u.original, old);
         u.text = new.to_string();
     }
-    let marked = run(dir, pdf.clone(), &doc, "datasheet")?;
+    let mut shaded = pdf.clone();
+    let id = shaded.get_pages()[&1];
+    let shade = stream(
+        &mut shaded,
+        dictionary! {},
+        b"q 0.85 g 430 305 170 10 re f Q\n".to_vec(),
+    );
+    let mut contents = vec![Object::from(shade)];
+    contents.extend(shaded.get_page_contents(id).into_iter().map(Object::from));
+    shaded.get_dictionary_mut(id)?.set("Contents", contents);
+    let clean = run(dir, shaded, &doc, "seamless-table", Original)?;
+    assert!(
+        clean
+            .get_page_annotations(clean.get_pages()[&1])?
+            .is_empty()
+    );
+    let clean_text = clean.extract_text(&[1])?;
+    for (_, _, new, _) in targets {
+        assert!(clean_text.contains(new));
+    }
+    let marked = run(dir, pdf.clone(), &doc, "datasheet", OriginalRed)?;
     let id = marked.get_pages()[&1];
     let ops = Content::decode_strict(&marked.get_page_content(id))?.operations;
     let strikes = ops
@@ -367,7 +397,7 @@ fn pdfium_datasheet() -> Result<()> {
     for u in &mut doc.units {
         u.bbox = Some([40, 740, 2100, 60]);
     }
-    let fallback = run(dir, pdf, &doc, "datasheet-margin")?;
+    let fallback = run(dir, pdf, &doc, "datasheet-margin", OriginalRed)?;
     let notes = fallback.get_page_annotations(id)?;
     assert_eq!(notes.len(), 2);
     let mut last = None;
@@ -426,7 +456,7 @@ fn note_avoids_image_above_heading() -> Result<()> {
         ..Default::default()
     };
     doc.locate(0, im.width(), im.height(), im.as_raw());
-    let out = run(dir, pdf, &doc, "logo-note")?;
+    let out = run(dir, pdf, &doc, "logo-note", Original)?;
     let annots = out.get_page_annotations(id)?;
     let rect = |kind: &[u8]| -> Result<Vec<f32>> {
         let a = annots
@@ -447,5 +477,170 @@ fn note_avoids_image_above_heading() -> Result<()> {
         "{highlight:?} {label:?}"
     );
     assert!(label[0] >= highlight[0] && label[2] <= highlight[2]);
+    Ok(())
+}
+
+#[test]
+fn typewriter_edits() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    let src = dir.join("original.pdf");
+    std::fs::write(&src, include_bytes!("../../tests/typewriter.pdf"))?;
+    let im = crate::import::images(&src)?.remove(0).into_rgba8();
+    im.save(dir.join("0.png"))?;
+    let lines = [
+        ("160 460 800 500 650 060 950 780 300", "500", "600"),
+        ("hold wall tall mill hall ball fill will", "mill", "halt"),
+        ("read held test red    road tool reed line", "red", "reed"),
+    ];
+    let mut doc = Doc {
+        pages: 1,
+        ..Default::default()
+    };
+    for (i, (line, old, new)) in lines.into_iter().enumerate() {
+        doc.units.push(Unit {
+            original: line.into(),
+            text: line.replace(old, new),
+            bbox: Some([0, i as u32 * 90, 1200, 90]),
+            ..Default::default()
+        });
+    }
+    doc.locate(0, im.width(), im.height(), im.as_raw());
+
+    let out = run(dir, Document::load(&src)?, &doc, "seamless-scan", Original)?;
+    let id = out.get_pages()[&1];
+    assert!(out.get_page_annotations(id)?.is_empty());
+    let text = out.extract_text(&[1])?;
+    for (_, old, new) in lines {
+        assert!(
+            text.contains(new) && !text.split_whitespace().any(|s| s == old),
+            "{text}"
+        );
+    }
+    let objects = out.get_dict_in_dict(
+        out.get_dict_in_dict(out.get_dictionary(id)?, b"Resources")?,
+        b"XObject",
+    )?;
+    let paper = objects.get_deref(b"Paper", &out)?.as_stream()?;
+    assert_eq!(paper.dict.get(b"BitsPerComponent")?.as_i64()?, 1);
+    assert_eq!(paper.dict.get(b"Width")?.as_i64()?, 2400);
+    for u in &mut doc.units {
+        u.text = u.original.clone();
+    }
+    doc.units[0].text = doc.units[0].original.replace("500", "600");
+    doc.units[0].fixes.push(12..15);
+    let fixed = run(dir, Document::load(&src)?, &doc, "seamless-fix", Original)?;
+    assert!(fixed.extract_text(&[1])?.contains("600"));
+    assert_eq!(
+        crate::import::images(&dir.join("out.pdf"))?
+            .remove(0)
+            .into_rgba8(),
+        im
+    );
+    doc.units[0].fixes.clear();
+    doc.units[0].text = doc.units[0].original.replace("500", "600000000");
+    let crowded = run(
+        dir,
+        Document::load(&src)?,
+        &doc,
+        "seamless-crowded",
+        Original,
+    )?;
+    let notes = crowded.get_page_annotations(crowded.get_pages()[&1])?;
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].get(b"Subtype")?.as_name()?, b"FreeText");
+    assert!(lopdf::decode_text_string(notes[0].get(b"Contents")?)?.contains("600000000"));
+    assert!(crowded.extract_text(&[1])?.contains("600000000"));
+    doc.units[0].text = doc.units[0].original.replace("500", "200");
+    let missing = run(
+        dir,
+        Document::load(&src)?,
+        &doc,
+        "seamless-missing",
+        Original,
+    )?;
+    assert!(
+        missing
+            .get_page_annotations(missing.get_pages()[&1])?
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
+fn digital_word_inside_a_line_keeps_its_neighbours() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    let (mut pdf, id) = source(
+        dir,
+        &["q 0.2 0.1 0.3 rg BT /F 14 Tf 30 80 Td [(Left 45) 0 (0      Right)] TJ ET Q"],
+    )?;
+    let path = dir.join("line.pdf");
+    pdf.save(&path)?;
+    let im = crate::import::images(&path)?.remove(0).into_rgba8();
+    im.save(dir.join("0.png"))?;
+    let mut doc = Doc {
+        pages: 1,
+        units: vec![Unit {
+            original: "Left 450 Right".into(),
+            text: "Left 1200 Right".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    doc.locate(0, im.width(), im.height(), im.as_raw());
+    let out = run(dir, pdf.clone(), &doc, "seamless-line", Original)?;
+    assert!(out.get_page_annotations(id)?.is_empty());
+    let content = out.extract_text(&[1])?;
+    assert!(
+        content.contains("1200") && !content.contains("450"),
+        "{content}"
+    );
+    let after = crate::import::images(&dir.join("out.pdf"))?
+        .remove(0)
+        .into_rgba8();
+    let mut changed = false;
+    for (x, y, p) in im.enumerate_pixels() {
+        if *p != after[(x, y)] {
+            changed = true;
+            assert!((155..250).contains(&x), "{x} {y}");
+        }
+    }
+    assert!(changed);
+    doc.units[0].text = "Left 1200000000 Right".into();
+    let tight = run(dir, pdf, &doc, "seamless-tight-line", Original)?;
+    assert_eq!(tight.get_page_annotations(id)?.len(), 1);
+    assert!(tight.extract_text(&[1])?.contains("1200000000"));
+    Ok(())
+}
+
+#[test]
+fn unavailable_subset_glyph_uses_a_searchable_fallback() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    let (mut pdf, id) = source(dir, &[])?;
+    let mut page = Page::new(&pdf, id, 2800., 400.)?;
+    let mut font = Font::new(&mut pdf);
+    font.text(&mut page.content, "450", [100., 120., 120., 60.], false)?;
+    page.finish(&mut pdf, &font)?;
+    font.embed(&mut pdf)?;
+    let path = dir.join("subset.pdf");
+    pdf.save(&path)?;
+    let im = crate::import::images(&path)?.remove(0).into_rgba8();
+    im.save(dir.join("0.png"))?;
+    let mut doc = Doc {
+        pages: 1,
+        units: vec![Unit {
+            original: "450".into(),
+            text: "461".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    doc.locate(0, im.width(), im.height(), im.as_raw());
+    let out = run(dir, pdf, &doc, "seamless-subset", Original)?;
+    assert!(out.get_page_annotations(id)?.is_empty());
+    assert!(out.extract_text(&[1])?.contains("461"));
+    assert!(String::from_utf8_lossy(&out.get_page_content(id)).contains("/ScanHelvetica"));
     Ok(())
 }

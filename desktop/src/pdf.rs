@@ -267,6 +267,7 @@ fn runs(u: &Unit, red: bool, note_base: Option<usize>) -> Runs {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Copy {
     Original,
+    OriginalRed,
     Clean,
     Marked,
 }
@@ -274,6 +275,7 @@ impl Copy {
     pub fn name(self) -> &'static str {
         match self {
             Self::Original => "scan.pdf",
+            Self::OriginalRed => "scan-marked.pdf",
             Self::Clean => "clean.pdf",
             Self::Marked => "redline.pdf",
         }
@@ -282,6 +284,9 @@ impl Copy {
 pub fn export(doc: &Doc, dir: &Path, dest: &Path, kind: Copy) -> Result<()> {
     if kind == Copy::Original {
         return crate::original::export(doc, dir, dest);
+    }
+    if kind == Copy::OriginalRed {
+        return crate::original::export_red(doc, dir, dest);
     }
     let red = kind == Copy::Marked;
     let bytes = rune_text_fonts::fonts::default_fonts::native_inter_bytes(0);

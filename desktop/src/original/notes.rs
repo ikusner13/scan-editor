@@ -75,14 +75,14 @@ impl Page {
         for &rect in &self.occupied[printed..] {
             paper.reserve(rect);
         }
-        for (at, text) in std::mem::take(&mut self.labels) {
+        for (at, text, mark) in std::mem::take(&mut self.labels) {
             let (w, h) = self.label_size(font, at[3] as f32, &text);
             if let Some(rect) = paper.nearest(at, w, h) {
-                self.annotate(pdf, font, rect, &text, false)?;
+                self.annotate(pdf, font, rect, &text, mark)?;
                 paper.reserve(rect);
                 self.occupied.push(rect);
             } else {
-                self.margin_notes.push((text, false));
+                self.margin_notes.push((text, mark));
             }
         }
         Ok(())

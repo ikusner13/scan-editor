@@ -2,21 +2,38 @@
 // text in an existing note or an old OCR layer is not printed page text.
 use crate::{doc::Doc, layout::BoxPx};
 use hayro::hayro_interpret::{
-    BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
+    BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageData, ImageDrawProps,
     InterpreterCache, InterpreterSettings, RenderContent, SoftMask, TransformExt,
     font::{Glyph, GlyphRun},
     hayro_cmap::BfString,
-    hayro_syntax::Pdf,
+    hayro_syntax::{Pdf, page::Page},
     interpret_page,
     kurbo::{Affine, BezPath, Point, Rect, Shape},
 };
 use std::{collections::BTreeMap, path::Path};
 
 #[derive(Default)]
-struct Text {
+pub struct Text {
+    capture: bool,
+    pub runs: Vec<Vec<Letter>>,
+    pub scan: Option<Scan>,
+    images: usize,
     visible: bool,
     words: Vec<(String, Rect)>,
     next: Option<Point>,
+}
+
+pub struct Letter {
+    pub code: u32,
+    pub transform: Affine,
+    pub bounds: Rect,
+    pub text: String,
+}
+
+pub struct Scan {
+    pub id: (u32, u16),
+    pub pixels: image::RgbImage,
+    pub transform: Affine,
 }
 
 impl Device<'_> for Text {
@@ -33,17 +50,55 @@ impl Device<'_> for Text {
     }
     fn pop_clip(&mut self) {}
     fn pop_transparency_group(&mut self) {}
-    fn draw_image(&mut self, _: Image<'_, '_>, _: ImageDrawProps<'_>) {}
+    fn draw_image(&mut self, image: Image<'_, '_>, props: ImageDrawProps<'_>) {
+        if !self.capture {
+            return;
+        }
+        self.images += 1;
+        if self.images > 1 {
+            self.scan = None;
+            return;
+        }
+        let Image::Raster(raster) = image else { return };
+        let id = raster.stream().obj_id();
+        raster.with_rgba(
+            |data, alpha| {
+                if alpha.is_some() {
+                    return;
+                }
+                let pixels = match data {
+                    ImageData::Rgb(d) => image::RgbImage::from_raw(d.width, d.height, d.data),
+                    ImageData::Luma(d) => image::GrayImage::from_raw(d.width, d.height, d.data)
+                        .map(|im| image::DynamicImage::ImageLuma8(im).into_rgb8()),
+                };
+                self.scan = pixels.map(|pixels| Scan {
+                    id: (id.obj_number, id.gen_number as u16),
+                    pixels,
+                    transform: props.transform,
+                });
+            },
+            None,
+        );
+    }
     fn draw_glyph_run(&mut self, run: &GlyphRun<'_, '_>, props: DrawProps<'_>, mode: &DrawMode) {
         if matches!(mode, DrawMode::Invisible) {
             return;
         }
+        let mut letters = vec![];
         for g in run.glyphs() {
             let text = match g.as_unicode() {
                 Some(BfString::Char(c)) => c.to_string(),
                 Some(BfString::String(s)) => s,
                 None => String::from("�"),
             };
+            if self.capture {
+                letters.push(Letter {
+                    code: g.char_code(),
+                    transform: props.transform * g.transform(),
+                    bounds: Rect::ZERO,
+                    text: text.clone(),
+                });
+            }
             if text.trim().is_empty() {
                 self.next = None;
                 continue;
@@ -56,6 +111,9 @@ impl Device<'_> for Text {
             let transform = props.transform * g.transform();
             let origin = transform * Point::ZERO;
             let bounds = (transform * outline.outline()).bounding_box();
+            if let Some(l) = letters.last_mut() {
+                l.bounds = bounds;
+            }
             if bounds.is_zero_area() {
                 self.next = None;
                 continue;
@@ -75,6 +133,9 @@ impl Device<'_> for Text {
                     .map(|a| transform * Point::new(a as f64, 0.))
                     .unwrap_or(Point::new(bounds.x1, origin.y)),
             );
+        }
+        if !letters.is_empty() {
+            self.runs.push(letters)
         }
     }
 }
@@ -197,50 +258,61 @@ impl Text {
     }
 }
 
-type PageInk = Vec<[f32; 4]>;
+pub fn inspect<'a>(page: &Page<'a>, cache: &InterpreterCache<'a>, capture: bool) -> Text {
+    let (width, height) = page.render_dimensions();
+    let scale = 200. / 72.;
+    let transform = Affine::scale(scale) * page.initial_transform(true).to_kurbo();
+    let mut context = Context::new(
+        transform,
+        Rect::new(0., 0., width as f64 * scale, height as f64 * scale),
+        cache,
+        page.xref(),
+        InterpreterSettings {
+            render_content: RenderContent::PAGE,
+            ..Default::default()
+        },
+    );
+    let mut text = Text {
+        capture,
+        ..Default::default()
+    };
+    interpret_page(page, &mut context, &mut text);
+    for (s, _) in &mut text.words {
+        *s = s.to_lowercase();
+    }
+    text
+}
 
-pub fn locate(doc: &mut Doc, dir: &Path) -> anyhow::Result<Vec<Option<PageInk>>> {
+impl Text {
+    pub fn locate(&self, doc: &mut Doc, i: usize) -> Option<Vec<[f32; 4]>> {
+        if !self.visible {
+            return None;
+        }
+        self.apply(doc, i);
+        Some(
+            self.words
+                .iter()
+                .map(|(_, r)| {
+                    [
+                        r.x0 as f32,
+                        r.y0 as f32,
+                        r.width() as f32,
+                        r.height() as f32,
+                    ]
+                })
+                .collect(),
+        )
+    }
+}
+
+pub fn locate(doc: &mut Doc, dir: &Path) -> anyhow::Result<()> {
     let path = dir.join("original.pdf");
-    let mut visible = vec![None; doc.pages];
     if path.exists() {
         let pdf = Pdf::new(std::fs::read(path)?)?;
         let cache = InterpreterCache::new();
         for (i, page) in pdf.pages().iter().take(doc.pages).enumerate() {
-            let (width, height) = page.render_dimensions();
-            let scale = 200. / 72.;
-            let transform = Affine::scale(scale) * page.initial_transform(true).to_kurbo();
-            let mut context = Context::new(
-                transform,
-                Rect::new(0., 0., width as f64 * scale, height as f64 * scale),
-                &cache,
-                pdf.xref(),
-                InterpreterSettings {
-                    render_content: RenderContent::PAGE,
-                    ..Default::default()
-                },
-            );
-            let mut text = Text::default();
-            interpret_page(page, &mut context, &mut text);
-            if text.visible {
-                for (s, _) in &mut text.words {
-                    *s = s.to_lowercase();
-                }
-                text.apply(doc, i);
-                visible[i] = Some(
-                    text.words
-                        .iter()
-                        .map(|(_, r)| {
-                            [
-                                r.x0 as f32,
-                                r.y0 as f32,
-                                r.width() as f32,
-                                r.height() as f32,
-                            ]
-                        })
-                        .collect(),
-                );
-            }
+            inspect(page, &cache, false).locate(doc, i);
         }
     }
-    Ok(visible)
+    Ok(())
 }
