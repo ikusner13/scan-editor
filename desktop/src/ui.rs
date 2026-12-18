@@ -215,33 +215,54 @@ fn document(s: &State, width: f32) -> El {
         .padding(18.);
     let inner = width - 36.;
     let units = &s.doc.units;
-    let mut i = 0;
-    while i < units.len() {
-        let u = &units[i];
-        if i == 0 || units[i - 1].page != u.page {
-            body = body.child(label(format!("PAGE  {}", u.page + 1)).h(24.))
+    let mut previous = None;
+    for block in s.doc.display() {
+        let mut i = block.start;
+        while i < block.end {
+            let u = &units[i];
+            if previous != Some(u.page) {
+                previous = Some(u.page);
+                body = body.child(label(format!("PAGE  {}", u.page + 1)).h(24.))
+            }
+            if let Some(im) = s.figures.get(&i) {
+                body = body.child(
+                    el().key(format!("unit-{i}"))
+                        .size(inner, inner * im.h / im.w)
+                        .pixels(&im.pixels)
+                        .hit()
+                        .on_press(move |s: &mut State| s.active = Some(i)),
+                );
+                i += 1;
+                continue;
+            }
+            if u.kind == "callouts" {
+                body = body.child(label("Diagram labels"))
+            }
+            if u.furniture() {
+                body = body.child(label("Header or footer"))
+            }
+            if u.cell.is_none() {
+                body = body.child(unit(s, i, inner));
+                i += 1;
+                continue;
+            }
+            let mut end = i + 1;
+            while end < units.len() && units[end].cell.is_some_and(|(_, c)| c > 0) {
+                end += 1
+            }
+            let count = end - i;
+            let mut line = row().w(inner);
+            for j in i..end {
+                let fraction = if count == 5 {
+                    [0.12, 0.36, 0.10, 0.20, 0.22][j - i]
+                } else {
+                    1. / count as f32
+                };
+                line = line.child(unit(s, j, inner * fraction));
+            }
+            body = body.child(line);
+            i = end;
         }
-        if u.cell.is_none() {
-            body = body.child(unit(s, i, inner));
-            i += 1;
-            continue;
-        }
-        let mut end = i + 1;
-        while end < units.len() && units[end].cell.is_some_and(|(_, c)| c > 0) {
-            end += 1
-        }
-        let count = end - i;
-        let mut line = row().w(inner);
-        for j in i..end {
-            let fraction = if count == 5 {
-                [0.12, 0.36, 0.10, 0.20, 0.22][j - i]
-            } else {
-                1. / count as f32
-            };
-            line = line.child(unit(s, j, inner * fraction));
-        }
-        body = body.child(line);
-        i = end;
     }
     body
 }
@@ -300,6 +321,17 @@ fn sidebar(s: &State, width: f32) -> El {
     let mut count = 0;
     for (i, u) in s.doc.units.iter().enumerate() {
         let entry = || card(i, u.label(i));
+        if s.tab == 0
+            && let Some(msg) = s.doc.movement(i)
+        {
+            count += 1;
+            list = list.child(entry().child(label(msg)).child(button(
+                &format!("restore-{i}"),
+                "Undo move",
+                false,
+                move |s| s.shift(i, None),
+            )));
+        }
         match s.tab {
             0 if u.original != u.text => {
                 count += 1;
@@ -407,6 +439,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             s.annotate(false)
         }))
         .child(button("note", "Add note", false, |s| s.annotate(true)))
+        .child(button("up", "Move block up", false, |s| s.move_active(-1)))
+        .child(button("down", "Move block down", false, |s| {
+            s.move_active(1)
+        }))
         .child(el().grow(1.))
         .child(button(
             "attach",

@@ -8,6 +8,14 @@ pub fn sample(s: &mut State) {
     let image = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../samples/invoice_awful.png");
     fs::copy(&image, dir.join("0.png")).unwrap();
     let mut doc: Doc = serde_json::from_str(include_str!("../tests/invoice.json")).unwrap();
+    // Replay an earlier misreading so the demo has a correction to make.
+    doc.units[28].text = "63.00".into();
+    doc.units[28].original = "63.00".into();
+    doc.units[28].flags[0].alt = "read “65.00”".into();
+    doc.units[11].flags.push(crate::doc::Flag {
+        range: 0..10,
+        alt: "read “Demol ition”".into(),
+    });
     doc.name = "Invoice · March 18, 2026".into();
     doc.save(&dir).unwrap();
     s.home();
@@ -65,6 +73,10 @@ fn workflow() {
     rt.frame(0.);
     click(&mut rt, "save-note");
     assert_eq!(rt.state.doc.units[28].notes[0].body, "Checked on paper");
+    click(&mut rt, "up");
+    assert_eq!(rt.state.doc.log.last().unwrap().kind, "Moved");
+    click(&mut rt, "down");
+    assert!(rt.state.doc.moved.is_empty());
     click(&mut rt, "red");
     assert!(rt.state.red);
     click(&mut rt, "clean");

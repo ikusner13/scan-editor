@@ -160,7 +160,8 @@ impl Engines {
         for path in &self.servers {
             progress(format!("Starting {name}…"));
             let run = || -> Result<Vec<_>> {
-                let server = Server::start(path, &self.models[model], &self.models[proj])?;
+                let start = || Server::start(path, &self.models[model], &self.models[proj]);
+                let mut server = start()?;
                 pages
                     .iter()
                     .enumerate()
@@ -176,7 +177,23 @@ impl Engines {
                             "display_formula" | "inline_formula" => "Formula Recognition:",
                             _ => prompt,
                         };
-                        server.ask(image, instruction)
+                        let short = checker && region.kind != "page" && region.kind != "table";
+                        match server.ask(image, instruction, short) {
+                            Ok(answer) => Ok(answer),
+                            Err(e)
+                                if checker
+                                    && e.downcast_ref::<ureq::Error>().is_some_and(|e| {
+                                        matches!(e, ureq::Error::StatusCode(500))
+                                    }) =>
+                            {
+                                // A failed multimodal slot can poison subsequent reads.
+                                // Release the process before retrying this crop on a clean slot.
+                                server.stop();
+                                server = start()?;
+                                server.ask(image, instruction, short)
+                            }
+                            Err(e) => Err(e),
+                        }
                     })
                     .collect()
             };
@@ -197,6 +214,11 @@ struct Server {
 }
 impl Drop for Server {
     fn drop(&mut self) {
+        self.stop()
+    }
+}
+impl Server {
+    fn stop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -217,6 +239,10 @@ impl Server {
         let child = cmd
             .args([
                 "--offline",
+                "-np",
+                "1",
+                "-c",
+                "8192",
                 "--no-webui",
                 "--host",
                 "127.0.0.1",
@@ -252,14 +278,14 @@ impl Server {
             thread::sleep(Duration::from_millis(100));
         }
     }
-    fn ask(&self, im: &DynamicImage, prompt: &str) -> Result<String> {
+    fn ask(&self, im: &DynamicImage, prompt: &str, short: bool) -> Result<String> {
         let mut png = Cursor::new(Vec::new());
         im.write_to(&mut png, image::ImageFormat::Png)?;
         let url = format!(
             "data:image/png;base64,{}",
             STANDARD.encode(png.into_inner())
         );
-        let body = json!({"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":url}},{"type":"text","text":prompt}]}],"temperature":0,"max_tokens":4096});
+        let body = json!({"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":url}},{"type":"text","text":prompt}]}],"temperature":0,"cache_prompt":false,"max_tokens":if short {1024} else {4096}});
         let result: Value = self
             .client
             .post(format!("{}/v1/chat/completions", self.url))
@@ -268,6 +294,10 @@ impl Server {
             .body_mut()
             .read_json()?;
         let choice = &result["choices"][0];
+        if short && choice["finish_reason"] == "length" {
+            // A looping checker is no evidence of agreement. Flag the whole crop.
+            return Ok(String::new());
+        }
         ensure!(
             choice["finish_reason"] != "length",
             "OCR response truncated"

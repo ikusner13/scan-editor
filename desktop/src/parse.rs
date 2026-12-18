@@ -68,6 +68,7 @@ fn cleanup(s: &str) -> String {
         (r"\emptyset", "Ø"),
         (r"\O", "Ø"),
         (r"\phi", "φ"),
+        (r"\Phi", "Φ"),
         (r"\circ", "°"),
         (r"\left", ""),
         (r"\right", ""),
@@ -103,8 +104,104 @@ fn cleanup(s: &str) -> String {
         .replace_all(&s, "")
         .into_owned()
 }
+fn lines(raw: &str) -> Rows {
+    let tables = Regex::new("(?is)<table[^>]*>.*?</table>").unwrap();
+    let aligned = Regex::new(r"\t| {3,}").unwrap();
+    let mut result = vec![];
+    let mut pos = 0;
+    let plain = |text: &str, out: &mut Rows| {
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            if line.starts_with('|') {
+                let row: Vec<_> = line.trim_matches('|').split('|').map(norm).collect();
+                if row.iter().any(|c| !c.trim_matches(['-', ':']).is_empty()) {
+                    out.push(row)
+                }
+            } else if line.contains("<fcel>") {
+                out.extend(table(line))
+            } else {
+                let cells = aligned.split(line).map(norm).collect::<Vec<_>>();
+                out.push(if cells.len() >= 3 {
+                    cells
+                } else {
+                    vec![norm(line)]
+                });
+            }
+        }
+    };
+    for m in tables.find_iter(raw) {
+        plain(&raw[pos..m.start()], &mut result);
+        result.extend(table(m.as_str()));
+        pos = m.end()
+    }
+    plain(&raw[pos..], &mut result);
+    result
+}
+
+pub fn context(raw: &str, crop: Option<&str>, bbox: Option<BoxPx>, page: usize) -> Vec<Unit> {
+    let mut rows = lines(&cleanup(raw));
+    let grid = crop.map(|s| table(&cleanup(s))).unwrap_or_default();
+    let mut start = None;
+    if !grid.is_empty() {
+        let tokens = |line: &[String]| {
+            line.join(" ")
+                .split_whitespace()
+                .map(|s| {
+                    s.trim_matches(|c: char| !c.is_alphanumeric())
+                        .to_lowercase()
+                })
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+        };
+        let keys: Vec<_> = grid.iter().map(|r| tokens(r)).collect();
+        let mut kept = vec![];
+        for row in rows {
+            let words = tokens(&row);
+            let matches = keys.iter().any(|key| {
+                let shared = words.iter().filter(|w| key.contains(w)).count();
+                shared >= 2 && shared * 2 >= words.len() && shared * 2 >= key.len()
+            });
+            if matches {
+                start.get_or_insert(kept.len());
+            } else {
+                kept.push(row)
+            }
+        }
+        let i = *start.get_or_insert(kept.len());
+        kept.splice(i..i, grid.clone());
+        rows = kept;
+    }
+    let mut out = vec![];
+    let mut r = 0;
+    for (i, row) in rows.into_iter().enumerate() {
+        let inside = start.is_some_and(|j| i >= j && i < j + grid.len());
+        let is_table = inside || row.len() > 1;
+        for (c, value) in row.into_iter().enumerate() {
+            let title = !is_table && (value.starts_with('#') || i == 0);
+            let text = value.trim_start_matches('#').trim().to_owned();
+            out.push(Unit {
+                kind: if inside { "table" } else { "page" }.into(),
+                original: text.clone(),
+                text,
+                page,
+                title,
+                cell: is_table.then_some((r, c)),
+                bbox: if inside { bbox } else { None },
+                ..Default::default()
+            });
+        }
+        r = if is_table { r + 1 } else { 0 };
+    }
+    out
+}
 pub fn region(raw: &str, kind: &str, page: usize, bbox: BoxPx) -> Vec<Unit> {
-    let text = cleanup(raw);
+    let mut text = cleanup(raw);
+    if kind.contains("formula") {
+        // Formula recognition may tokenize a decimal into individual digits.
+        text = Regex::new(r"\d+\.\s*\d(?:\s+\d)+")
+            .unwrap()
+            .replace_all(&text, |m: &regex::Captures| m[0].replace(' ', ""))
+            .into_owned();
+    }
     let rows = if kind == "table" {
         table(&text)
     } else {

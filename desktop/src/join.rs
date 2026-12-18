@@ -53,3 +53,19 @@ pub fn append(body: &mut Vec<Unit>, mut block: Vec<Unit>) {
     }
     body.extend(block)
 }
+
+#[test]
+fn keeps_one_header_and_offsets_flags() {
+    let read = |text: &str, kind: &str, page| crate::parse::region(text, kind, page, [1; 4]);
+    let mut units = read("<fcel>A<nl><fcel>1<nl>", "table", 0);
+    append(&mut units, read("<fcel>A<nl><fcel>2<nl>", "table", 1));
+    assert_eq!(units.len(), 3);
+    assert_eq!(units[2].cell, Some((2, 0)));
+    append(&mut units, read("We need", "text", 1));
+    let mut next = read("more.", "text", 2);
+    crate::doc::doubts(&mut next, "less.");
+    append(&mut units, next);
+    let u = units.last().unwrap();
+    assert_eq!(u.text, "We need more.");
+    assert_eq!(&u.text[u.flags[0].range.clone()], "more.");
+}
