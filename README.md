@@ -24,9 +24,9 @@ On Windows, Scan Editor shows a tip before and during reading if the laptop is o
 1. Choose **Open a scan** and pick a PDF, PNG or JPG.
 2. The scan is on the left and the editable text is in the middle. Click any text to fix it. Every edit is tracked automatically.
 3. Look for **To check** on the right. It lists possible number errors and, if you used both readers, words they disagreed on. Compare each item with the scan. Always check important numbers, names and dates against the paper, even when there are no warnings.
-4. **Save as PDF** gives you a choice:
-   - **Clean copy:** the corrected text.
-   - **Marked-up copy:** shows what you changed, plus highlights and notes.
+4. Normal edits are **Changes**. If you’re fixing a misread word, tick **Reading fix** beside that edit in **Changes**. **Use** and **Type a fix** in **To check** do that for you.
+5. Select text to see where it is on the scan, highlight it or add a note. Review any approximate positions.
+6. Choose **Save as PDF → Original scan with my changes** to keep the scanned pages. Changes appear in red. Reading fixes correct the text you can search and copy without marking the paper.
 
 Your documents are saved on your computer, in `%LOCALAPPDATA%\Scan Editor\documents`. Reopen them with **Documents**.
 
@@ -115,16 +115,16 @@ flowchart TB
     Y --> PDF
 ```
 
-- The scan stays on the left. Click text in the middle and, where the app knows its spot, that part of the scan is highlighted so you can check it against the paper.
+- The scan stays on the left. Select text in the middle to highlight the matching words on the scan. If the app can only find a line or area, it says so.
 - **Changes** lists every edit and every moved block, each with a way to put it back.
 - **History** keeps a time-stamped record of everything you did.
 - **Move block up / down** fixes the order if the app got it wrong.
 
 ### Saving a PDF
 
-- **Clean copy:** the corrected text and pictures, ready to share.
-- **Marked-up copy:** the same, but showing what you changed, plus your highlights and notes.
-- Either can have the original scanned pages added at the end.
+- **Original scan with my changes** keeps each scanned page in place. A red line crosses out old wording and the new wording appears nearby. Where the exact word is uncertain, a red outline and label show the change. The old text stays readable. Never use this as redaction.
+- Notes and highlights are printable PDF comments. Choose the option to print comments in your PDF viewer.
+- **Retyped copy** makes a new layout with edited text and figures. **Retyped copy with edit history** also shows edits, notes and a summary. Moving blocks changes these copies only.
 
 ### Where things are kept
 

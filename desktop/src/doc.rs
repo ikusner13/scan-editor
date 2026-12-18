@@ -47,7 +47,7 @@ pub struct Join {
     #[serde(default)]
     pub source: Option<usize>,
 }
-#[derive(Clone,Debug)]
+#[derive(Clone, Debug)]
 pub struct Edit {
     pub old: Range<usize>,
     pub new: Range<usize>,
@@ -55,59 +55,103 @@ pub struct Edit {
 }
 
 impl Unit {
-    pub fn edits(&self)->Vec<Edit>{
-        if self.original==self.text{return vec![]}
-        let (mut a,mut b)=(0,0);
-        let mut out:Vec<Edit>=vec![];
-        let mut changed=false;
-        for (tag,text) in self.diff(){
-            if tag==ChangeTag::Equal {
-                changed=false;
-            }else if !changed {
-                out.push(Edit{old:a..a,new:b..b,fix:false});
-                changed=true;
+    pub fn edits(&self) -> Vec<Edit> {
+        if self.original == self.text {
+            return vec![];
+        }
+        let (mut a, mut b) = (0, 0);
+        let mut out: Vec<Edit> = vec![];
+        let mut changed = false;
+        for (tag, text) in self.diff() {
+            if tag == ChangeTag::Equal {
+                changed = false;
+            } else if !changed {
+                out.push(Edit {
+                    old: a..a,
+                    new: b..b,
+                    fix: false,
+                });
+                changed = true;
             }
-            if tag!=ChangeTag::Insert {a+=text.len()}
-            if tag!=ChangeTag::Delete {b+=text.len()}
+            if tag != ChangeTag::Insert {
+                a += text.len()
+            }
+            if tag != ChangeTag::Delete {
+                b += text.len()
+            }
             if changed {
-                let e=out.last_mut().unwrap();
-                e.old.end=a;
-                e.new.end=b;
-                e.fix=self.fixes.contains(&e.old);
+                let e = out.last_mut().unwrap();
+                e.old.end = a;
+                e.new.end = b;
+                e.fix = self.fixes.contains(&e.old);
             }
         }
         out
     }
     // A training target must never include an unrelated content change, even
     // in another cell or another part of a joined paragraph.
-    pub fn reading(&self,range:Range<usize>)->String{
-        let mut result=self.original[range.clone()].to_string();
-        for e in self.edits().into_iter().rev().filter(|e|e.fix){
-            if e.old.start>=range.start && e.old.end<=range.end {
-                result.replace_range(e.old.start-range.start..e.old.end-range.start,&self.text[e.new]);
+    pub fn reading(&self, range: Range<usize>) -> String {
+        self.reading_in(range, &self.edits())
+    }
+    pub fn reading_in(&self, range: Range<usize>, edits: &[Edit]) -> String {
+        let mut result = String::new();
+        let mut pos = range.start;
+        for e in edits.iter().filter(|e| e.fix) {
+            if e.old.start > range.end
+                || (e.old.start == range.end && range.end != self.original.len())
+            {
+                break;
             }
+            if e.old.start >= range.start {
+                result.push_str(&self.original[pos..e.old.start]);
+                result.push_str(&self.text[e.new.clone()]);
+            }
+            pos = pos.max(e.old.end.min(range.end));
         }
+        result.push_str(&self.original[pos..range.end]);
         result
     }
-    pub fn current_range(&self, range:Range<usize>)->Range<usize>{
-        let mut start=range.start;
-        let mut end=range.end;
-        for e in self.edits(){
-            let delta=e.new.len() as isize-e.old.len() as isize;
-            if e.old.end<=range.start {start=start.saturating_add_signed(delta);}
-            else if e.old.start<range.start {start=e.new.start;}
-            if e.old.end<=range.end {end=end.saturating_add_signed(delta);}
-            else if e.old.start<range.end {end=e.new.end;}
+    pub fn current_range(range: Range<usize>, edits: &[Edit]) -> Range<usize> {
+        let mut start = range.start;
+        let mut end = range.end;
+        for e in edits {
+            let delta = e.new.len() as isize - e.old.len() as isize;
+            if e.old.is_empty() && e.old.start == range.start {
+                end = end.saturating_add_signed(delta);
+                continue;
+            }
+            if e.old.end <= range.start {
+                start = start.saturating_add_signed(delta);
+            } else if e.old.start < range.start {
+                start = e.new.start;
+            }
+            if e.old.end <= range.end {
+                end = end.saturating_add_signed(delta);
+            } else if e.old.start < range.end {
+                end = e.new.end;
+            }
         }
         start..end.max(start)
     }
-    pub fn selection(&self,range:Range<usize>)->Vec<(usize,BoxPx)>{
-        if range.is_empty(){return self.boxes()}
-        let marks:Vec<_>=self.words.iter().filter(|word|{
-            let r=self.current_range(word.range.clone());
-            r.start<range.end && r.end>range.start
-        }).map(|w|(w.page,w.rect)).collect();
-        if marks.is_empty(){self.boxes()}else{marks}
+    pub fn selection(&self, range: Range<usize>) -> Vec<(usize, BoxPx)> {
+        if range.is_empty() {
+            return self.boxes();
+        }
+        let edits = self.edits();
+        let marks: Vec<_> = self
+            .words
+            .iter()
+            .filter(|word| {
+                let r = Self::current_range(word.range.clone(), &edits);
+                r.start < range.end && r.end > range.start
+            })
+            .map(|w| (w.page, w.rect))
+            .collect();
+        if marks.is_empty() {
+            self.boxes()
+        } else {
+            marks
+        }
     }
 
     pub fn furniture(&self) -> bool {
@@ -118,11 +162,13 @@ impl Unit {
     }
     pub fn boxes(&self) -> Vec<(usize, BoxPx)> {
         if !self.words.is_empty() {
-            let mut parts:Vec<(usize,BoxPx)>=vec![];
-            for w in &self.words{
-                if let Some((_,b))=parts.last_mut().filter(|(page,_)|*page==w.page) {
-                    *b=crate::position::union(*b,w.rect);
-                }else{parts.push((w.page,w.rect))}
+            let mut parts: Vec<(usize, BoxPx)> = vec![];
+            for w in &self.words {
+                if let Some((_, b)) = parts.last_mut().filter(|(page, _)| *page == w.page) {
+                    *b = crate::position::union(*b, w.rect);
+                } else {
+                    parts.push((w.page, w.rect))
+                }
             }
             return parts;
         }
@@ -222,9 +268,12 @@ impl Unit {
             }
         }
         self.text = next;
-        let edits=self.edits();
-        self.fixes.retain(|old|edits.iter().any(|e|e.old==*old && (e.new.end<=prefix || e.new.start>=new_end)));
-
+        let edits = self.edits();
+        self.fixes.retain(|old| {
+            edits
+                .iter()
+                .any(|e| e.old == *old && (e.new.end <= prefix || e.new.start >= new_end))
+        });
     }
 }
 
@@ -640,4 +689,30 @@ mod tests {
         u[0].replace("€ fee 46.00".into());
         assert!(u[0].flags.is_empty());
     }
+}
+
+#[test]
+fn only_fixes_change_the_reading_and_coordinates_survive_edits() {
+    let mut u = Unit {
+        original: "Cost £40 and day four".into(),
+        text: "Cost £40 and day four".into(),
+        ..Default::default()
+    };
+    u.replace("Cost £45 and day four".into());
+    let fix = u.edits()[0].old.clone();
+    u.fixes.push(fix);
+    u.replace("Cost £45 and day six".into());
+    assert_eq!(u.reading(0..u.original.len()), "Cost £45 and day four");
+    assert_eq!(
+        u.edits().iter().map(|e| e.fix).collect::<Vec<_>>(),
+        [true, false]
+    );
+    let mut u = Unit {
+        original: "One two".into(),
+        text: "One more two".into(),
+        ..Default::default()
+    };
+    u.fixes.push(u.edits()[0].old.clone());
+    let parts = u.reading(0..4) + &u.reading(4..7);
+    assert_eq!(parts, u.text);
 }

@@ -76,11 +76,16 @@ pub fn prepare(
 ) -> Result<Vec<(Region, DynamicImage)>> {
     fs::create_dir_all(dir)?;
     // Keep the exact PDF we read. The 200 dpi working images are only for OCR.
-    let original=dir.join("original.pdf");
-    let input=if path.extension().is_some_and(|ext|ext.eq_ignore_ascii_case("pdf")){
-        fs::copy(path,&original)?;
+    let original = dir.join("original.pdf");
+    let input = if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+    {
+        fs::copy(path, &original)?;
         &original
-    }else{path};
+    } else {
+        path
+    };
     let mut crops = vec![];
     let pages = crate::diagnostics::timed("Import decode pages", || {
         render_pages(input, &|page, count| {

@@ -80,7 +80,7 @@ fn otsl(cells: &[&Unit], raw: &str) -> String {
             out.push_str("<nl>")
         }
         let tag = original.next().map(|m| m.as_str());
-        let reading=u.reading(0..u.original.len());
+        let reading = u.reading(0..u.original.len());
         if !reading.is_empty() {
             out.push_str("<fcel>");
             out.push_str(&reading)
@@ -149,8 +149,8 @@ fn target(doc: &Doc, source: usize, unit: usize) -> (String, bool) {
         .joins
         .iter()
         .find(|j| j.source.is_some_and(|n| n > source));
-    let fixed=u.reading(b..next.map_or(u.original.len(), |j| j.original_offset));
-    let text=fixed.trim();
+    let fixed = u.reading(b..next.map_or(u.original.len(), |j| j.original_offset));
+    let text = fixed.trim();
     let old = u.original[b..next.map_or(u.original.len(), |j| j.original_offset)].trim();
     (text.to_owned(), text != old)
 }
@@ -295,7 +295,7 @@ mod tests {
     }
     fn change(s: &mut State, text: &str) {
         s.fields[3].replace_text(text);
-        s.fix(3,0..s.doc.units[3].text.len());
+        s.fix(3, 0..s.doc.units[3].text.len());
         assert!(s.problem.is_none(), "{:?}", s.problem);
     }
     fn read(root: &Path) -> Value {
@@ -330,6 +330,28 @@ mod tests {
         assert!(archive.by_name("test-0.png").is_ok());
         s.undo(3);
         assert_eq!(fs::read_dir(root.join("training"))?.count(), 0);
+        Ok(())
+    }
+    #[test]
+    fn content_changes_never_enter_a_table_target() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let mut s = fixture(root);
+        s.fields[2].replace_text("New item");
+        s.edit(2);
+        assert!(!root.join("training").exists());
+        s.fixing = Some((3, 0..2));
+        for digit in ["6", "65"] {
+            s.fields[3].replace_text(digit);
+            s.edit(3);
+        }
+        assert_eq!(read(root)["target"], RAW.replace("63", "65"));
+        let doc = Doc::load(&s.dir)?;
+        assert_eq!(doc.units[3].fixes, [0..2]);
+        s.classify(3, 0..2);
+        assert!(!root.join("training/test-0.jsonl").exists());
+        s.classify(3, 0..2);
+        assert_eq!(read(root)["target"], RAW.replace("63", "65"));
         Ok(())
     }
     #[test]

@@ -1,323 +1,613 @@
 // PDF user space is bottom-up. Keep placement in scan pixels until the last
 // transform, including the crop origin and rotation of an imported PDF.
-use crate::{doc::{Doc,Unit},layout::BoxPx, position::{Word,union}};
-use anyhow::{Result,ensure,Context};
-use lopdf::{Document,Dictionary,Object,ObjectId,Stream,dictionary,text_string};
-use std::{collections::BTreeMap,fmt::Write,path::Path};
+use crate::{
+    doc::{Doc, Unit},
+    layout::BoxPx,
+    position::{Word, union},
+};
+use anyhow::{Context, Result, ensure};
+use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary, text_string};
+use std::{collections::BTreeMap, fmt::Write, path::Path};
 
 struct Font {
-    face:ttf_parser::Face<'static>,
-    chars:BTreeMap<char,u16>,
-    id:ObjectId,
+    face: ttf_parser::Face<'static>,
+    chars: BTreeMap<char, u16>,
+    id: ObjectId,
 }
 impl Font {
-    fn new(pdf:&mut Document)->Self{
-        let data=rune_text_fonts::fonts::default_fonts::native_inter_bytes(0);
-        Self {face:ttf_parser::Face::parse(data,0).unwrap(),chars:BTreeMap::new(),id:pdf.new_object_id()}
-    }
-    fn advance(&self,c:char)->f32{
-        self.face.glyph_index(c).and_then(|g|self.face.glyph_hor_advance(g)).unwrap_or(self.face.units_per_em()) as f32/self.face.units_per_em() as f32
-    }
-    fn width(&self,text:&str)->f32{text.chars().map(|c|self.advance(c)).sum()}
-    fn text(&mut self,content:&mut String,text:&str,[x,y,w,h]:[f32;4],hidden:bool)->Result<()>{
-        if text.is_empty() || w<=0. || h<=0. {return Ok(())}
-        let mut codes=String::new();
-        for c in text.chars(){
-            let next=u16::try_from(self.chars.len()+1)?;
-            let cid=self.chars.entry(c).or_insert(next);
-            write!(codes,"{cid:04X}")?;
+    fn new(pdf: &mut Document) -> Self {
+        let data = rune_text_fonts::fonts::default_fonts::native_inter_bytes(0);
+        Self {
+            face: ttf_parser::Face::parse(data, 0).unwrap(),
+            chars: BTreeMap::new(),
+            id: pdf.new_object_id(),
         }
-        let sx=w/self.width(text).max(0.1);
-        let mode=if hidden{3}else{0};
-        let base=y+h*0.86;
-        writeln!(content,"BT /ScanInter 1 Tf {mode} Tr {sx:.5} 0 0 -{h:.5} {x:.4} {base:.4} Tm <{codes}> Tj ET")?;
+    }
+    fn advance(&self, c: char) -> f32 {
+        self.face
+            .glyph_index(c)
+            .and_then(|g| self.face.glyph_hor_advance(g))
+            .unwrap_or(self.face.units_per_em()) as f32
+            / self.face.units_per_em() as f32
+    }
+    fn width(&self, text: &str) -> f32 {
+        text.chars().map(|c| self.advance(c)).sum()
+    }
+    fn text(
+        &mut self,
+        content: &mut String,
+        text: &str,
+        [x, y, w, h]: [f32; 4],
+        hidden: bool,
+    ) -> Result<()> {
+        if text.is_empty() || w <= 0. || h <= 0. {
+            return Ok(());
+        }
+        let mut codes = String::new();
+        for c in text.chars() {
+            let next = u16::try_from(self.chars.len() + 1)?;
+            let cid = self.chars.entry(c).or_insert(next);
+            write!(codes, "{cid:04X}")?;
+        }
+        let sx = w / self.width(text).max(0.1);
+        let mode = if hidden { 3 } else { 0 };
+        let base = y + h * 0.86;
+        writeln!(
+            content,
+            "BT /ScanInter 1 Tf {mode} Tr {sx:.5} 0 0 -{h:.5} {x:.4} {base:.4} Tm <{codes}> Tj ET"
+        )?;
         Ok(())
     }
-    fn embed(self,pdf:&mut Document)->Result<()>{
-        let data=rune_text_fonts::fonts::default_fonts::native_inter_bytes(0);
-        let file=stream(pdf,dictionary!{"Length1"=>data.len() as i64},data.to_vec());
-        let units=|n:i16| (1000.*n as f32/self.face.units_per_em() as f32).round() as i64;
-        let b=self.face.global_bounding_box();
+    fn embed(self, pdf: &mut Document) -> Result<()> {
+        let data = rune_text_fonts::fonts::default_fonts::native_inter_bytes(0);
+        let file = stream(
+            pdf,
+            dictionary! {"Length1"=>data.len() as i64},
+            data.to_vec(),
+        );
+        let units = |n: i16| (1000. * n as f32 / self.face.units_per_em() as f32).round() as i64;
+        let b = self.face.global_bounding_box();
         let desc=pdf.add_object(dictionary!{"Type"=>"FontDescriptor","FontName"=>"Inter-Regular",
             "FontBBox"=>vec![units(b.x_min).into(),units(b.y_min).into(),units(b.x_max).into(),units(b.y_max).into()],
             "Ascent"=>units(self.face.ascender()),"Descent"=>units(self.face.descender()),
             "CapHeight"=>units(self.face.capital_height().unwrap_or(self.face.ascender())),
             "Flags"=>4,"StemV"=>80,"ItalicAngle"=>0,"FontFile2"=>file});
-        let mut cmap=String::from("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /ScanUnicode def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n");
-        let mut glyphs=vec![0u8;2*(self.chars.len()+1)];
-        let mut widths=vec![Object::Integer(0);self.chars.len()];
-        let chars:Vec<_>=self.chars.iter().collect();
+        let mut cmap = String::from(
+            "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /ScanUnicode def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n",
+        );
+        let mut glyphs = vec![0u8; 2 * (self.chars.len() + 1)];
+        let mut widths = vec![Object::Integer(0); self.chars.len()];
+        let chars: Vec<_> = self.chars.iter().collect();
         for group in chars.chunks(100) {
-            writeln!(cmap,"{} beginbfchar",group.len())?;
-            for &(&c,&id) in group {
-                let g=self.face.glyph_index(c).unwrap_or(ttf_parser::GlyphId(0));
-                let i=id as usize;
-                glyphs[i*2..i*2+2].copy_from_slice(&g.0.to_be_bytes());
-                widths[i-1]=((self.advance(c)*1000.).round() as i64).into();
-                write!(cmap,"<{id:04X}> <")?;
-                for n in c.encode_utf16(&mut [0;2]){write!(cmap,"{n:04X}")?}
-                writeln!(cmap,">")?;
+            writeln!(cmap, "{} beginbfchar", group.len())?;
+            for &(&c, &id) in group {
+                let g = self.face.glyph_index(c).unwrap_or(ttf_parser::GlyphId(0));
+                let i = id as usize;
+                glyphs[i * 2..i * 2 + 2].copy_from_slice(&g.0.to_be_bytes());
+                widths[i - 1] = ((self.advance(c) * 1000.).round() as i64).into();
+                write!(cmap, "<{id:04X}> <")?;
+                for n in c.encode_utf16(&mut [0; 2]) {
+                    write!(cmap, "{n:04X}")?
+                }
+                writeln!(cmap, ">")?;
             }
-            writeln!(cmap,"endbfchar")?;
+            writeln!(cmap, "endbfchar")?;
         }
         cmap.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend end");
-        let map=stream(pdf,dictionary!{},cmap.into_bytes());
-        let gids=stream(pdf,dictionary!{},glyphs);
+        let map = stream(pdf, dictionary! {}, cmap.into_bytes());
+        let gids = stream(pdf, dictionary! {}, glyphs);
         let cid=pdf.add_object(dictionary!{"Type"=>"Font","Subtype"=>"CIDFontType2","BaseFont"=>"Inter-Regular",
             "CIDSystemInfo"=>dictionary!{"Registry"=>text_string("Adobe"),"Ordering"=>text_string("Identity"),"Supplement"=>0},
             "FontDescriptor"=>desc,"CIDToGIDMap"=>gids,"W"=>vec![1.into(),Object::Array(widths)]});
-        pdf.set_object(self.id,dictionary!{"Type"=>"Font","Subtype"=>"Type0","BaseFont"=>"Inter-Regular",
-            "Encoding"=>"Identity-H","DescendantFonts"=>vec![cid.into()],"ToUnicode"=>map});
+        pdf.set_object(
+            self.id,
+            dictionary! {"Type"=>"Font","Subtype"=>"Type0","BaseFont"=>"Inter-Regular",
+            "Encoding"=>"Identity-H","DescendantFonts"=>vec![cid.into()],"ToUnicode"=>map},
+        );
         Ok(())
     }
 }
 
-fn stream(pdf:&mut Document,dict:Dictionary,data:Vec<u8>)->ObjectId {
-    let mut obj=Stream::new(dict,data);
-    let _=obj.compress();
+fn stream(pdf: &mut Document, dict: Dictionary, data: Vec<u8>) -> ObjectId {
+    let mut obj = Stream::new(dict, data);
+    let _ = obj.compress();
     pdf.add_object(obj)
 }
 
-fn background(doc:&Doc,dir:&Path)->Result<Document>{
-    let original=dir.join("original.pdf");
-    if original.exists(){
-        let pdf=Document::load(original)?;
-        ensure!(pdf.get_pages().len()==doc.pages,"Page count changed");
-        return Ok(pdf)
+fn background(doc: &Doc, dir: &Path) -> Result<Document> {
+    let original = dir.join("original.pdf");
+    if original.exists() {
+        let pdf = Document::load(original)?;
+        ensure!(pdf.get_pages().len() == doc.pages, "Page count changed");
+        return Ok(pdf);
     }
-    let mut pdf=Document::with_version("1.7");
-    let pages=pdf.new_object_id();
-    let mut ids=vec![];
-    for i in 0..doc.pages{
-        let im=image::open(dir.join(format!("{i}.png")))?.into_rgba8();
-        let (w,h)=im.dimensions();
-        let mut rgb=Vec::with_capacity(im.len()/4*3);
-        for pixel in im.pixels(){
-            let a=u16::from(pixel[3]);
-            for c in &pixel.0[..3] {rgb.push((255-((255-u16::from(*c))*a+127)/255) as u8)}
+    let mut pdf = Document::with_version("1.7");
+    let pages = pdf.new_object_id();
+    let mut ids = vec![];
+    for i in 0..doc.pages {
+        let im = image::open(dir.join(format!("{i}.png")))?.into_rgba8();
+        let (w, h) = im.dimensions();
+        let mut rgb = Vec::with_capacity(im.len() / 4 * 3);
+        for pixel in im.pixels() {
+            let a = u16::from(pixel[3]);
+            for c in &pixel.0[..3] {
+                rgb.push((255 - ((255 - u16::from(*c)) * a + 127) / 255) as u8)
+            }
         }
-        let image=stream(&mut pdf,dictionary!{"Type"=>"XObject","Subtype"=>"Image","Width"=>w,"Height"=>h,
-            "ColorSpace"=>"DeviceRGB","BitsPerComponent"=>8},rgb);
-        let (width,height)=(w as f32*72./200., h as f32*72./200.);
-        let content=stream(&mut pdf,dictionary!{},format!("q {width} 0 0 {height} 0 0 cm /Scan Do Q\n").into_bytes());
+        let image = stream(
+            &mut pdf,
+            dictionary! {"Type"=>"XObject","Subtype"=>"Image","Width"=>w,"Height"=>h,
+            "ColorSpace"=>"DeviceRGB","BitsPerComponent"=>8},
+            rgb,
+        );
+        let (width, height) = (w as f32 * 72. / 200., h as f32 * 72. / 200.);
+        let content = stream(
+            &mut pdf,
+            dictionary! {},
+            format!("q {width} 0 0 {height} 0 0 cm /Scan Do Q\n").into_bytes(),
+        );
         ids.push(pdf.add_object(dictionary!{"Type"=>"Page","Parent"=>pages,"MediaBox"=>vec![0.into(),0.into(),width.into(),height.into()],
             "Contents"=>content,"Resources"=>dictionary!{"XObject"=>dictionary!{"Scan"=>image}}}).into());
     }
-    pdf.set_object(pages,dictionary!{"Type"=>"Pages","Count"=>doc.pages as i64,"Kids"=>ids});
-    let root=pdf.add_object(dictionary!{"Type"=>"Catalog","Pages"=>pages});
-    pdf.trailer.set("Root",root);
+    pdf.set_object(
+        pages,
+        dictionary! {"Type"=>"Pages","Count"=>doc.pages as i64,"Kids"=>ids},
+    );
+    let root = pdf.add_object(dictionary! {"Type"=>"Catalog","Pages"=>pages});
+    pdf.trailer.set("Root", root);
     Ok(pdf)
 }
 
-fn inherited<'a>(pdf:&'a Document,mut id:ObjectId,key:&[u8])->Option<&'a Object>{
-    let mut seen=std::collections::HashSet::new();
+fn inherited<'a>(pdf: &'a Document, mut id: ObjectId, key: &[u8]) -> Option<&'a Object> {
+    let mut seen = std::collections::HashSet::new();
     while seen.insert(id) {
-        let dict=pdf.get_dictionary(id).ok()?;
-        if let Ok(v)=dict.get_deref(key,pdf){return Some(v)}
-        id=dict.get(b"Parent").ok()?.as_reference().ok()?;
+        let dict = pdf.get_dictionary(id).ok()?;
+        if let Ok(v) = dict.get_deref(key, pdf) {
+            return Some(v);
+        }
+        id = dict.get(b"Parent").ok()?.as_reference().ok()?;
     }
     None
 }
 struct Page {
-    id:ObjectId,
-    w:f32,h:f32,
-    matrix:[f32;6],
-    content:String,
-    annots:Vec<Object>,
-    occupied:Vec<[f32;4]>,
+    id: ObjectId,
+    w: f32,
+    h: f32,
+    matrix: [f32; 6],
+    content: String,
+    annots: Vec<Object>,
+    occupied: Vec<[f32; 4]>,
 }
 impl Page {
-    fn new(pdf:&Document,id:ObjectId,w:f32,h:f32)->Result<Self>{
-        let bounds=|key:&[u8]|->Option<[f32;4]>{
-            inherited(pdf,id,key)?.as_array().ok()?.iter().map(|o|o.as_float().ok()).collect::<Option<Vec<_>>>()?.try_into().ok()
+    fn new(pdf: &Document, id: ObjectId, w: f32, h: f32) -> Result<Self> {
+        let bounds = |key: &[u8]| -> Option<[f32; 4]> {
+            inherited(pdf, id, key)?
+                .as_array()
+                .ok()?
+                .iter()
+                .map(|o| o.as_float().ok())
+                .collect::<Option<Vec<_>>>()?
+                .try_into()
+                .ok()
         };
-        let [l,b,r,t]=bounds(b"MediaBox").context("No page dimensions")?;
-        let [x,y,u,v]=bounds(b"CropBox").unwrap_or([l,b,r,t]);
-        let (l,b,r,t)=(l.max(x),b.max(y),r.min(u),t.min(v));
-        ensure!(r>l && t>b,"Invalid page size");
-        let rotation=inherited(pdf,id,b"Rotate").and_then(|v|v.as_i64().ok()).unwrap_or(0).rem_euclid(360);
-        let matrix=match rotation{
-            90=>[0.,(t-b)/w,(r-l)/h,0.,l,b],
-            180=>[-(r-l)/w,0.,0.,(t-b)/h,r,b],
-            270=>[0.,-(t-b)/w,-(r-l)/h,0.,r,t],
-            _=>[(r-l)/w,0.,0.,-(t-b)/h,l,t],
+        let [l, b, r, t] = bounds(b"MediaBox").context("No page dimensions")?;
+        let [x, y, u, v] = bounds(b"CropBox").unwrap_or([l, b, r, t]);
+        let (l, b, r, t) = (l.max(x), b.max(y), r.min(u), t.min(v));
+        ensure!(r > l && t > b, "Invalid page size");
+        let rotation = inherited(pdf, id, b"Rotate")
+            .and_then(|v| v.as_i64().ok())
+            .unwrap_or(0)
+            .rem_euclid(360);
+        let matrix = match rotation {
+            90 => [0., (t - b) / w, (r - l) / h, 0., l, b],
+            180 => [-(r - l) / w, 0., 0., (t - b) / h, r, b],
+            270 => [0., -(t - b) / w, -(r - l) / h, 0., r, t],
+            _ => [(r - l) / w, 0., 0., -(t - b) / h, l, t],
         };
-        let annots=pdf.get_dictionary(id)?.get_deref(b"Annots",pdf).and_then(Object::as_array).cloned().unwrap_or_default();
-        Ok(Self{id,w,h,matrix,content:String::new(),annots,occupied:vec![]})
+        let annots = pdf
+            .get_dictionary(id)?
+            .get_deref(b"Annots", pdf)
+            .and_then(Object::as_array)
+            .cloned()
+            .unwrap_or_default();
+        Ok(Self {
+            id,
+            w,
+            h,
+            matrix,
+            content: String::new(),
+            annots,
+            occupied: vec![],
+        })
     }
-    fn point(&self,x:f32,y:f32)->[f32;2]{
-        let [a,b,c,d,e,f]=self.matrix;
-        [a*x+c*y+e,b*x+d*y+f]
+    fn point(&self, x: f32, y: f32) -> [f32; 2] {
+        let [a, b, c, d, e, f] = self.matrix;
+        [a * x + c * y + e, b * x + d * y + f]
     }
-    fn transform(&self)->String{
-        let [a,b,c,d,e,f]=self.matrix;
+    fn transform(&self) -> String {
+        let [a, b, c, d, e, f] = self.matrix;
         format!("{a:.8} {b:.8} {c:.8} {d:.8} {e:.5} {f:.5} cm\n")
     }
-    fn annotate(&mut self,pdf:&mut Document,font:&mut Font,rect:[f32;4],body:&str)->Result<()>{
-        let [x,y,w,h]=rect;
-        let [a,b]=self.point(x,y);
-        let [c,d]=self.point(x+w,y+h);
-        let bbox=vec![a.min(c).into(),b.min(d).into(),a.max(c).into(),b.max(d).into()];
-        let mut ap=self.transform();
-        let mut obj=dictionary!{"Type"=>"Annot","Rect"=>bbox.clone(),"P"=>self.id,"F"=>4,
-            "Contents"=>text_string(body),"T"=>text_string("Scan Editor")};
-        let mut resources=dictionary!{"Font"=>dictionary!{"ScanInter"=>font.id}};
-        if body.is_empty(){
-            let pts=[self.point(x,y),self.point(x+w,y),self.point(x,y+h),self.point(x+w,y+h)];
-            obj.set("Subtype","Highlight");
-            obj.set("QuadPoints",pts.into_iter().flatten().map(Object::from).collect::<Vec<_>>());
-            obj.set("C",vec![1.into(),0.87.into(),0.2.into()]);
-            resources.set("ExtGState",dictionary!{"Marker"=>dictionary!{"BM"=>"Multiply","ca"=>0.65}});
-            writeln!(ap,"/Marker gs 1 0.87 0.2 rg {x} {y} {w} {h} re f")?;
-        }else{
-            obj.set("Subtype","FreeText");
-            obj.set("DA",Object::string_literal("/Helv 10 Tf 0 g"));
-            obj.set("C",vec![1.into(),0.96.into(),0.7.into()]);
-            writeln!(ap,"1 0.96 0.7 rg {x} {y} {w} {h} re f 0.14 0.12 0.05 rg")?;
-            font.text(&mut ap,body,[x+h*0.2,y+h*0.1,w-h*0.4,h*0.8],false)?;
+    fn annotate(
+        &mut self,
+        pdf: &mut Document,
+        font: &mut Font,
+        rect: [f32; 4],
+        body: &str,
+    ) -> Result<()> {
+        let [x, y, w, h] = rect;
+        let [a, b] = self.point(x, y);
+        let [c, d] = self.point(x + w, y + h);
+        let bbox = vec![
+            a.min(c).into(),
+            b.min(d).into(),
+            a.max(c).into(),
+            b.max(d).into(),
+        ];
+        let mut ap = self.transform();
+        let mut obj = dictionary! {"Type"=>"Annot","Rect"=>bbox.clone(),"P"=>self.id,"F"=>4,
+        "Contents"=>text_string(body),"T"=>text_string("Scan Editor")};
+        let mut resources = dictionary! {"Font"=>dictionary!{"ScanInter"=>font.id}};
+        if body.is_empty() {
+            let pts = [
+                self.point(x, y),
+                self.point(x + w, y),
+                self.point(x, y + h),
+                self.point(x + w, y + h),
+            ];
+            obj.set("Subtype", "Highlight");
+            obj.set(
+                "QuadPoints",
+                pts.into_iter()
+                    .flatten()
+                    .map(Object::from)
+                    .collect::<Vec<_>>(),
+            );
+            obj.set("C", vec![1.into(), 0.87.into(), 0.2.into()]);
+            resources.set(
+                "ExtGState",
+                dictionary! {"Marker"=>dictionary!{"BM"=>"Multiply","ca"=>0.65}},
+            );
+            writeln!(ap, "/Marker gs 1 0.87 0.2 rg {x} {y} {w} {h} re f")?;
+        } else {
+            obj.set("Subtype", "FreeText");
+            obj.set("DA", Object::string_literal("/Helv 10 Tf 0 g"));
+            obj.set("C", vec![1.into(), 0.96.into(), 0.7.into()]);
+            writeln!(ap, "1 0.96 0.7 rg {x} {y} {w} {h} re f 0.14 0.12 0.05 rg")?;
+            font.text(
+                &mut ap,
+                body,
+                [x + h * 0.2, y + h * 0.1, w - h * 0.4, h * 0.8],
+                false,
+            )?;
         }
-        let appearance=stream(pdf,dictionary!{"Type"=>"XObject","Subtype"=>"Form","BBox"=>bbox,"Resources"=>resources},ap.into_bytes());
-        obj.set("AP",dictionary!{"N"=>appearance});
+        let appearance = stream(
+            pdf,
+            dictionary! {"Type"=>"XObject","Subtype"=>"Form","BBox"=>bbox,"Resources"=>resources},
+            ap.into_bytes(),
+        );
+        obj.set("AP", dictionary! {"N"=>appearance});
         self.annots.push(pdf.add_object(obj).into());
         Ok(())
     }
-    fn finish(self,pdf:&mut Document,font:&Font)->Result<()>{
-        let mut resources=inherited(pdf,self.id,b"Resources").and_then(|v|v.as_dict().ok()).cloned().unwrap_or_default();
-        let mut fonts=resources.get_deref(b"Font",pdf).and_then(Object::as_dict).cloned().unwrap_or_default();
-        ensure!(!fonts.has(b"ScanInter"),"This PDF already has a Scan Editor text layer");
-        fonts.set("ScanInter",font.id);
-        resources.set("Font",fonts);
-        let mut streams=vec![stream(pdf,dictionary!{},b"q\n".to_vec()).into()];
+    fn finish(self, pdf: &mut Document, font: &Font) -> Result<()> {
+        let mut resources = inherited(pdf, self.id, b"Resources")
+            .and_then(|v| v.as_dict().ok())
+            .cloned()
+            .unwrap_or_default();
+        let mut fonts = resources
+            .get_deref(b"Font", pdf)
+            .and_then(Object::as_dict)
+            .cloned()
+            .unwrap_or_default();
+        let mut name = String::from("ScanInter");
+        while fonts.has(name.as_bytes()) {
+            name.push('_')
+        }
+        fonts.set(name.as_bytes(), font.id);
+        resources.set("Font", fonts);
+        let mut streams = vec![stream(pdf, dictionary! {}, b"q\n".to_vec()).into()];
         streams.extend(pdf.get_page_contents(self.id).into_iter().map(Object::from));
-        let commands=format!("\nQ q\n{}{}\nQ\n",self.transform(),self.content);
-        streams.push(stream(pdf,dictionary!{},commands.into_bytes()).into());
-        let page=pdf.get_dictionary_mut(self.id)?;
-        page.set("Resources",resources);
-        page.set("Contents",streams);
-        if !self.annots.is_empty(){page.set("Annots",self.annots)}
+        let commands = format!(
+            "\nQ q\n{}{}\nQ\n",
+            self.transform(),
+            self.content.replace("/ScanInter ", &format!("/{name} "))
+        );
+        streams.push(stream(pdf, dictionary! {}, commands.into_bytes()).into());
+        let page = pdf.get_dictionary_mut(self.id)?;
+        page.set("Resources", resources);
+        page.set("Contents", streams);
+        if !self.annots.is_empty() {
+            page.set("Annots", self.annots)
+        }
         Ok(())
     }
 }
 
-fn touches(a:&std::ops::Range<usize>,b:&std::ops::Range<usize>)->bool{
-    a.start<b.end && b.start<a.end
+fn touches(a: &std::ops::Range<usize>, b: &std::ops::Range<usize>) -> bool {
+    a.start < b.end && b.start < a.end
 }
 
 impl Page {
-    fn label(&mut self,font:&Font,at:BoxPx,text:&str)->[f32;4] {
-        let [x,y,w,h]=at.map(|n|n as f32);
-        let size=h.clamp(self.w/100.,self.w/50.);
-        let width=((font.width(text)+0.5)*size).min(self.w);
-        let left=x.min(self.w-width);
-        let mut candidates=vec![(left,y-size),(x+w,y),(left,y+h),(x-width,y)];
-        for i in 2..=(self.h/size).ceil() as i32 {
-            candidates.push((left,y-size*i as f32));
-            candidates.push((left,y+h+size*(i-1) as f32));
+    fn label(&mut self, font: &Font, at: BoxPx, text: &str) -> [f32; 4] {
+        let [x, y, w, h] = at.map(|n| n as f32);
+        let size = h.clamp(self.w / 100., self.w / 50.);
+        let width = ((font.width(text) + 0.5) * size).min(self.w);
+        let left = x.min(self.w - width);
+        let mut candidates = vec![(left, y - size), (x + w, y), (left, y + h), (x - width, y)];
+        for i in 2..=(self.h / size).ceil() as i32 {
+            candidates.push((left, y - size * i as f32));
+            candidates.push((left, y + h + size * (i - 1) as f32));
         }
-        let (a,b)=candidates.into_iter().find(|&(a,b)|{
-            a>=0. && b>=0. && a+width<=self.w && b+size<=self.h &&
-            !self.occupied.iter().any(|&[xx,yy,ww,hh]|a<xx+ww && xx<a+width && b<yy+hh && yy<b+size)
-        }).unwrap_or((left,(y-size).max(0.)));
-        let rect=[a,b,width,size];
+        let (a, b) = candidates
+            .into_iter()
+            .find(|&(a, b)| {
+                a >= 0.
+                    && b >= 0.
+                    && a + width <= self.w
+                    && b + size <= self.h
+                    && !self.occupied.iter().any(|&[xx, yy, ww, hh]| {
+                        a < xx + ww && xx < a + width && b < yy + hh && yy < b + size
+                    })
+            })
+            .unwrap_or((left, (y - size).max(0.)));
+        let rect = [a, b, width, size];
         self.occupied.push(rect);
         rect
     }
-    fn unit(&mut self,pdf:&mut Document,font:&mut Font,u:&Unit,page:usize)->Result<()> {
-        let words:Vec<_>=u.words.iter().filter(|w|w.page==page).collect();
-        if words.is_empty(){return Ok(())}
-        let edits=u.edits();
+    fn unit(&mut self, pdf: &mut Document, font: &mut Font, u: &Unit, page: usize) -> Result<()> {
+        let words: Vec<_> = u.words.iter().filter(|w| w.page == page).collect();
+        if words.is_empty() {
+            return Ok(());
+        }
+        let edits = u.edits();
         // Include the corrected reading exactly once, even for a multiword fix.
-        let mut runs:Vec<(BoxPx,String)>=vec![];
-        let mut skip=0;
-        for (i,w) in words.iter().enumerate(){
-            if i<skip{continue}
-            let mut rect=w.rect;
-            let mut range=w.range.clone();
-            for e in edits.iter().filter(|e|e.fix) {
-                if touches(&range,&e.old) || e.old.is_empty() && e.old.start==range.start {
-                    while skip.max(i+1)<words.len() && words[skip.max(i+1)].range.start<e.old.end {
-                        skip=skip.max(i+1);
-                        rect=union(rect,words[skip].rect);
-                        range.end=words[skip].range.end;
-                        skip+=1;
-                    }
+        let mut runs: Vec<(BoxPx, String)> = vec![];
+        for (i, w) in words.iter().enumerate() {
+            let end = words.get(i + 1).map_or_else(
+                || {
+                    u.joins
+                        .iter()
+                        .find(|j| u.cell.is_none() && j.original_offset > w.range.start)
+                        .map_or(u.original.len(), |j| j.original_offset)
+                },
+                |next| next.range.start,
+            );
+            let range = w.range.start..end;
+            let value = u.reading_in(range, &edits).trim().to_owned();
+            let mut rect = w.rect;
+            if let Some(e) = edits
+                .iter()
+                .find(|e| e.fix && w.range.contains(&e.old.start) && e.old.end > end)
+            {
+                for next in words
+                    .iter()
+                    .skip(i + 1)
+                    .take_while(|n| n.range.start < e.old.end)
+                {
+                    rect = union(rect, next.rect)
                 }
             }
-            let end=words.get(skip.max(i+1)).map_or_else(||u.joins.iter().find(|j|u.cell.is_none() && j.original_offset>range.start).map_or(u.original.len(),|j|j.original_offset),|next|next.range.start);
-            range.end=end.max(range.end);
-            let value=u.reading(range).trim().to_owned();
-            if let Some((_,s))=runs.last_mut().filter(|(r,_)|*r==rect){
+            if value.is_empty() {
+                continue;
+            }
+            if let Some((_, s)) = runs.last_mut().filter(|(r, _)| *r == rect) {
                 s.push(' ');
                 s.push_str(&value);
-            }else{runs.push((rect,value))}
-        }
-        for (r,text) in runs {
-            let [x,y,w,h]=r.map(|n|n as f32);
-            font.text(&mut self.content,&text,[x,y,w,h.min(self.w/24.)],true)?;
-        }
-        for e in edits.iter().filter(|e|!e.fix){
-            let mut marked:Vec<_>=words.iter().copied().filter(|w|touches(&w.range,&e.old)).collect();
-            let insertion=e.old.is_empty();
-            if insertion {
-                let nearest=u.words.iter().min_by_key(|w|e.old.start.abs_diff(w.range.start).min(e.old.start.abs_diff(w.range.end)));
-                if let Some(w)=nearest.filter(|w|w.page==page){marked.push(w)}
+            } else {
+                runs.push((rect, value))
             }
-            if marked.is_empty(){continue}
-            let mut value=u.text[e.new.clone()].trim().to_owned();
-            let old=u.original[e.old.clone()].trim();
-            let exact=marked.iter().all(|w|w.exact);
-            let anchor=marked[0].rect;
-            writeln!(self.content,"0.82 0.04 0.10 RG 0.82 0.04 0.10 rg")?;
-            if !exact {
-                value=format!("Near “{old}” → {value}");
-                let [x,y,w,h]=anchor;
-                writeln!(self.content,"1 w {x} {y} {w} {h} re S")?;
-            } else if !insertion {
-                for w in marked{
-                    let [x,y,width,h]=w.rect.map(|v|v as f32);
-                    let mid=y+h/2.;
-                    writeln!(self.content,"{} w {x} {mid} m {} {mid} l S",(h/10.).max(1.),x+width)?;
+        }
+        for (r, text) in runs {
+            let [x, y, w, h] = r.map(|n| n as f32);
+            font.text(
+                &mut self.content,
+                &text,
+                [x, y, w, h.min(self.w / 24.)],
+                true,
+            )?;
+        }
+        for e in edits.iter().filter(|e| !e.fix) {
+            let mut marked: Vec<_> = words
+                .iter()
+                .copied()
+                .filter(|w| touches(&w.range, &e.old))
+                .collect();
+            let insertion = e.old.is_empty();
+            if insertion {
+                let nearest = u.words.iter().min_by_key(|w| {
+                    e.old
+                        .start
+                        .abs_diff(w.range.start)
+                        .min(e.old.start.abs_diff(w.range.end))
+                });
+                if let Some(w) = nearest.filter(|w| w.page == page) {
+                    marked.push(w)
                 }
             }
-            if !value.is_empty(){
-                let [a,b,c,d]=self.label(font,anchor,&value);
-                font.text(&mut self.content,&value,[a,b,c,d],false)?;
+            if marked.is_empty() {
+                continue;
+            }
+            let mut value = u.text[e.new.clone()].trim().to_owned();
+            let old = u.original[e.old.clone()].trim();
+            let exact = marked.iter().all(|w| w.exact);
+            let anchor = marked[0].rect;
+            writeln!(self.content, "0.82 0.04 0.10 RG 0.82 0.04 0.10 rg")?;
+            if !exact {
+                value = if insertion {
+                    format!("Insert nearby: {value}")
+                } else if value.is_empty() {
+                    format!("Delete “{old}”")
+                } else {
+                    format!("Replace “{old}” with “{value}”")
+                };
+                let [x, y, w, h] = anchor;
+                writeln!(self.content, "1 w {x} {y} {w} {h} re S")?;
+            } else if !insertion {
+                for w in marked {
+                    let [x, y, width, h] = w.rect.map(|v| v as f32);
+                    let mid = y + h / 2.;
+                    writeln!(
+                        self.content,
+                        "{} w {x} {mid} m {} {mid} l S",
+                        (h / 10.).max(1.),
+                        x + width
+                    )?;
+                }
+            }
+            if !value.is_empty() {
+                let [a, b, c, d] = self.label(font, anchor, &value);
+                font.text(&mut self.content, &value, [a, b, c, d], false)?;
             }
         }
-        for n in &u.notes{
-            let selected:Vec<&Word>=words.iter().copied().filter(|w|touches(&u.current_range(w.range.clone()),&n.range)).collect();
-            let Some(first)=selected.first() else {continue};
-            let mut rects:Vec<BoxPx>=vec![];
-            for word in &selected{
-                if let Some(r)=rects.last_mut().filter(|r|r[1].abs_diff(word.rect[1])<r[3]/2){
-                    *r=union(*r,word.rect);
-                }else{rects.push(word.rect)}
+        for n in &u.notes {
+            let selected: Vec<&Word> = words
+                .iter()
+                .copied()
+                .filter(|w| touches(&Unit::current_range(w.range.clone(), &edits), &n.range))
+                .collect();
+            let Some(first) = selected.first() else {
+                continue;
+            };
+            let mut rects: Vec<BoxPx> = vec![];
+            for word in &selected {
+                if let Some(r) = rects
+                    .last_mut()
+                    .filter(|r| r[1].abs_diff(word.rect[1]) < r[3] / 2)
+                {
+                    *r = union(*r, word.rect);
+                } else {
+                    rects.push(word.rect)
+                }
             }
-            for r in rects {self.annotate(pdf,font,r.map(|v|v as f32),"")?}
-            if !n.body.is_empty(){
-                let rect=self.label(font,first.rect,&n.body);
-                self.annotate(pdf,font,rect,&n.body)?;
+            for r in rects {
+                self.annotate(pdf, font, r.map(|v| v as f32), "")?
+            }
+            if !n.body.is_empty() {
+                let rect = self.label(font, first.rect, &n.body);
+                self.annotate(pdf, font, rect, &n.body)?;
             }
         }
         Ok(())
     }
 }
 
-pub fn export(doc:&Doc,dir:&Path,dest:&Path)->Result<()> {
-    let mut pdf=background(doc,dir)?;
-    let mut font=Font::new(&mut pdf);
-    for (i,id) in pdf.get_pages().into_values().enumerate(){
-        let (w,h)=image::image_dimensions(dir.join(format!("{i}.png")))?;
-        let mut page=Page::new(&pdf,id,w as f32,h as f32)?;
-        page.occupied=doc.units.iter().flat_map(|u|&u.words).filter(|w|w.page==i).map(|w|w.rect.map(|x|x as f32)).collect();
+pub fn export(doc: &Doc, dir: &Path, dest: &Path) -> Result<()> {
+    let mut pdf = background(doc, dir)?;
+    let mut font = Font::new(&mut pdf);
+    for (i, id) in pdf.get_pages().into_values().enumerate() {
+        let (w, h) = image::image_dimensions(dir.join(format!("{i}.png")))?;
+        let mut page = Page::new(&pdf, id, w as f32, h as f32)?;
+        page.occupied = doc
+            .units
+            .iter()
+            .flat_map(|u| &u.words)
+            .filter(|w| w.page == i)
+            .map(|w| w.rect.map(|x| x as f32))
+            .collect();
         for u in &doc.units {
-            if u.figure.is_none(){page.unit(&mut pdf,&mut font,u,i)?;}
+            if u.figure.is_none() {
+                page.unit(&mut pdf, &mut font, u, i)?;
+            }
         }
-        page.finish(&mut pdf,&font)?;
+        page.finish(&mut pdf, &font)?;
     }
     font.embed(&mut pdf)?;
-    let mut tmp=tempfile::NamedTempFile::new_in(dest.parent().context("Choose a folder")?)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dest.parent().context("Choose a folder")?)?;
     pdf.save_to(&mut tmp)?;
     tmp.persist(dest)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::doc::Note;
+
+    fn fixture() -> Doc {
+        let mut u = Unit {
+            original: "Cost 63 today".into(),
+            text: "Cost 65 today".into(),
+            ..Default::default()
+        };
+        u.fixes.push(5..7);
+        for (range, rect) in [
+            (0..4, [10, 20, 40, 14]),
+            (5..7, [60, 20, 20, 14]),
+            (8..13, [90, 20, 50, 14]),
+        ] {
+            u.words.push(Word {
+                range,
+                rect,
+                page: 0,
+                exact: true,
+            });
+        }
+        Doc {
+            pages: 1,
+            units: vec![u],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn fixes_only_affect_search_and_annotations_have_printable_appearances() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        let mut doc = fixture();
+        let path = dir.join("scan.pdf");
+        image::RgbImage::from_pixel(180, 80, image::Rgb([243, 242, 241]))
+            .save(dir.join("0.png"))?;
+        export(&doc, dir, &path)?;
+        let pdf = Document::load(&path)?;
+        let text = pdf.extract_text(&[1])?;
+        assert!(text.contains("65") && !text.contains("63"), "{text}");
+        let contents = String::from_utf8(pdf.get_page_content(pdf.get_pages()[&1]))?;
+        assert!(contents.contains("3 Tr") && !contents.contains("0 Tr"));
+        let unmarked = crate::import::images(&path)?;
+        std::fs::rename(&path, dir.join("original.pdf"))?;
+        doc.units[0].notes.push(Note {
+            range: 5..7,
+            quote: "65".into(),
+            body: "Check amount".into(),
+        });
+        doc.edit(0, "Cost 65 tomorrow".into(), false);
+        export(&doc, dir, &path)?;
+        let marked = Document::load(&path)?;
+        let page = marked.get_pages()[&1];
+        let annotations = marked.get_page_annotations(page)?;
+        assert_eq!(annotations.len(), 2);
+        for (a, kind) in annotations.iter().zip(["Highlight", "FreeText"]) {
+            assert_eq!(a.get(b"Subtype")?.as_name()?, kind.as_bytes());
+            assert_eq!(a.get(b"F")?.as_i64()? & 4, 4);
+            let ap = a
+                .get(b"AP")?
+                .as_dict()?
+                .get_deref(b"N", &marked)?
+                .as_stream()?;
+            assert!(!ap.content.is_empty());
+        }
+        assert!(marked.extract_text(&[1])?.contains("tomorrow"));
+        assert_ne!(unmarked, crate::import::images(&path)?);
+        Ok(())
+    }
+
+    #[test]
+    fn uncertain_change_outlines_the_region_instead_of_striking_a_guess() -> Result<()> {
+        let mut doc = fixture();
+        doc.units[0].fixes.clear();
+        doc.units[0].words[1].exact = false;
+        let mut pdf = Document::new();
+        let id = pdf.add_object(
+            dictionary! {"MediaBox"=>vec![10.into(),20.into(),90.into(),200.into()],"Rotate"=>90},
+        );
+        let mut page = Page::new(&pdf, id, 180., 80.)?;
+        assert_eq!(page.point(0., 0.), [10., 20.]);
+        assert_eq!(page.point(180., 80.), [90., 200.]);
+        let mut font = Font::new(&mut pdf);
+        page.unit(&mut pdf, &mut font, &doc.units[0], 0)?;
+        assert!(page.content.contains("60 20 20 14 re S"));
+        assert!(!page.content.contains(" l S"));
+        Ok(())
+    }
 }

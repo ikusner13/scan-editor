@@ -63,6 +63,20 @@ fn workflow() {
     };
     click(&mut rt, "recent-0");
     assert_eq!(rt.state.doc.units[28].text, "63.00");
+    assert!(rt.state.doc.units.iter().all(|u| !u.boxes().is_empty()));
+    assert_ne!(
+        rt.state.doc.units[28].boxes(),
+        rt.state.doc.units[29].boxes()
+    );
+    click(&mut rt, "tab-2");
+    click(&mut rt, "fix-11-0");
+    for c in "Remove".chars() {
+        rt.key(KeyEvent::from(Key::Text(c.to_string())));
+        rt.frame(0.);
+    }
+    assert_eq!(rt.state.doc.units[11].fixes, [0..10]);
+    click(&mut rt, "tab-0");
+    click(&mut rt, "undo-11");
     click(&mut rt, "tab-2");
     click(&mut rt, "use-28-0");
     assert_eq!(rt.state.doc.units[28].text, "65.00");
@@ -109,7 +123,7 @@ fn workflow() {
     click(&mut rt, "red-pdf");
     click(&mut rt, "done");
     let dir = rt.state.dir.clone();
-    for (kind, pages) in [("scan",1),("clean", 1), ("redline", 1)] {
+    for (kind, pages) in [("scan", 1), ("clean", 1), ("redline", 1)] {
         let file = dir.join(format!("{kind}.pdf"));
         assert_eq!(crate::import::images(&file).unwrap().len(), pages);
     }
@@ -119,6 +133,12 @@ fn workflow() {
     click(&mut rt, "undo-28");
     assert_eq!(rt.state.doc.units[28].text, "63.00");
     click(&mut rt, "tab-2");
+    rt.state.doc.units[11].flags.push(crate::doc::Flag {
+        range: 0..10,
+        alt: "Demolition".into(),
+        replacement: None,
+    });
+    rt.frame(0.);
     click(&mut rt, "check-11-0");
     assert_eq!(rt.state.doc.log.last().unwrap().kind, "Checked");
 
