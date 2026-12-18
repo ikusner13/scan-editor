@@ -21,6 +21,7 @@ pub struct Note {
 #[serde(default)]
 pub struct Unit {
     pub kind: String,
+    pub source: Option<usize>,
     pub figure: Option<String>,
     pub joins: Vec<Join>,
     pub original: String,
@@ -37,6 +38,10 @@ pub struct Join {
     pub page: usize,
     pub bbox: BoxPx,
     pub offset: usize,
+    #[serde(default)]
+    pub original_offset: usize,
+    #[serde(default)]
+    pub source: Option<usize>,
 }
 impl Unit {
     pub fn furniture(&self) -> bool {
@@ -108,6 +113,22 @@ impl Unit {
             };
             r.end = if r.end >= end { shift(r.end) } else { new_end };
         }
+        if self.cell.is_none() {
+            for j in &mut self.joins {
+                if j.source.is_none() {
+                    continue;
+                }
+                j.offset = if next == self.original {
+                    j.original_offset
+                } else if j.offset <= prefix {
+                    j.offset
+                } else if j.offset >= end {
+                    shift(j.offset)
+                } else {
+                    new_end
+                };
+            }
+        }
         self.text = next;
     }
 }
@@ -126,6 +147,8 @@ pub struct Doc {
     pub units: Vec<Unit>,
     pub log: Vec<Event>,
     pub pages: usize,
+    #[serde(default)]
+    pub sources: Vec<crate::training::Source>,
     #[serde(default)]
     pub order: Vec<usize>,
     #[serde(default)]

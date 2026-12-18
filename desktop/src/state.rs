@@ -21,6 +21,11 @@ pub enum Job {
     Import(PathBuf),
     Open(PathBuf),
     Save,
+    Collection,
+    Correction(usize, Option<usize>),
+    Delete,
+    Archive,
+    Tips,
     Export(bool),
     Folder(PathBuf),
 }
@@ -64,6 +69,10 @@ pub struct State {
     pub hide_hint: bool,
     pub options: bool,
     pub settings: bool,
+    pub collection_off: bool,
+    pub correction_count: usize,
+    pub confirm_delete: bool,
+    capture: Option<(usize, Option<usize>)>,
     pub saved: Option<PathBuf>,
     cancel: Arc<AtomicBool>,
     pub fixture: bool,
@@ -79,17 +88,83 @@ impl State {
                 .join("Scan Editor"),
             ..Default::default()
         };
+        s.collection_off = s.root.join("corrections-off").exists();
         s.hide_hint = s.root.join("hide-tips").exists();
         s.home();
         s
     }
-    pub fn toggle_hint(&mut self) {
-        self.hide_hint = !self.hide_hint;
-        let file = self.root.join("hide-tips");
-        if self.hide_hint {
-            let _ = fs::write(file, b"");
+    pub fn toggle_collection(&mut self) {
+        let path = self.root.join("corrections-off");
+        let result = if self.collection_off {
+            fs::remove_file(path)
         } else {
-            let _ = fs::remove_file(file);
+            fs::write(path, b"")
+        };
+        match result {
+            Ok(()) => self.collection_off = !self.collection_off,
+            Err(e) => self.fail(Job::Collection, e),
+        }
+    }
+    fn fail(&mut self, job: Job, e: impl std::fmt::Display) {
+        self.details = false;
+        self.job = job;
+        self.problem = Some(e.to_string())
+    }
+    pub fn settings_view(&mut self) {
+        self.confirm_delete = false;
+        self.settings = true;
+        self.correction_count = fs::read_dir(self.root.join("training"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|s| s == "jsonl"))
+            .count();
+    }
+    pub fn delete_corrections(&mut self) {
+        if !self.confirm_delete {
+            return;
+        }
+        match crate::training::clear(&self.root) {
+            Ok(()) => {
+                self.confirm_delete = false;
+                self.correction_count = 0;
+                self.status = "Saved corrections deleted".into()
+            }
+            Err(e) => self.fail(Job::Delete, e),
+        }
+    }
+    pub fn export_corrections(&mut self) {
+        let Some(dest) = rfd::FileDialog::new()
+            .add_filter("ZIP", &["zip"])
+            .set_file_name("corrections.zip")
+            .save_file()
+        else {
+            return;
+        };
+        let root = self.root.clone();
+        self.work(Job::Archive, "Saving your corrections", move |_| {
+            crate::training::export(&root, &dest)?;
+            Ok(Update::Saved(dest))
+        })
+    }
+    fn save_correction(&mut self) {
+        if let Some((i, at)) = self.capture.take()
+            && !self.collection_off
+            && let Err(e) = crate::training::update(&self.root, &self.dir, &self.doc, i, at)
+        {
+            self.fail(Job::Correction(i, at), e)
+        }
+    }
+    pub fn toggle_hint(&mut self) {
+        let file = self.root.join("hide-tips");
+        let result = if self.hide_hint {
+            fs::remove_file(file)
+        } else {
+            fs::write(file, b"")
+        };
+        match result {
+            Ok(()) => self.hide_hint = !self.hide_hint,
+            Err(e) => self.fail(Job::Tips, e),
         }
     }
     pub fn setup(&mut self, wake: Waker) {
@@ -176,6 +251,14 @@ impl State {
             Job::Import(path) => self.read(path),
             Job::Open(path) => self.open(path),
             Job::Save => self.save(),
+            Job::Tips => self.toggle_hint(),
+            Job::Collection => self.toggle_collection(),
+            Job::Correction(i, at) => {
+                self.capture = Some((i, at));
+                self.save_correction()
+            }
+            Job::Delete => self.delete_corrections(),
+            Job::Archive => self.export_corrections(),
             Job::Export(red) => self.export(red),
             Job::Folder(path) => self.folder(path),
         }
@@ -283,7 +366,7 @@ impl State {
         )
     }
     fn load(path: &std::path::Path) -> Result<Loaded> {
-        let doc = Doc::load(&path)?;
+        let doc = Doc::load(path)?;
         let mut scans = vec![];
         for i in 0..doc.pages {
             let im = image::open(path.join(format!("{i}.png")))?.to_rgba8();
@@ -332,7 +415,10 @@ impl State {
     }
     pub fn save(&mut self) {
         self.status = match self.doc.save(&self.dir) {
-            Ok(()) => "Saved locally".into(),
+            Ok(()) => {
+                self.save_correction();
+                "Saved locally".into()
+            }
             Err(e) => {
                 self.job = Job::Save;
                 self.problem = Some(e.to_string());
@@ -347,6 +433,7 @@ impl State {
                 self.pending = None;
             }
             self.doc.edit(i, text, false);
+            self.capture = Some((i, None));
             self.save()
         }
     }
@@ -369,11 +456,13 @@ impl State {
         let original = self.doc.units[i].original.clone();
         self.fields[i] = TextEdit::new(&original);
         self.doc.edit(i, original, true);
+        self.capture = Some((i, None));
         self.save()
     }
     pub fn check(&mut self, i: usize, j: usize) {
         let u = &mut self.doc.units[i];
         let flag = u.flags.remove(j);
+        self.capture = Some((i, Some(flag.range.start)));
         let word = u.text[flag.range].to_owned();
         self.doc.record(i, "Checked", flag.alt, word);
         self.save();

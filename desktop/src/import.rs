@@ -8,7 +8,15 @@ use anyhow::{Result, ensure};
 use image::DynamicImage;
 use std::{fs, path::Path};
 
+#[cfg(test)]
 pub fn images(path: &Path) -> Result<Vec<DynamicImage>> {
+    render_pages(path, &|_, _| Ok(()))
+}
+
+fn render_pages(
+    path: &Path,
+    notify: &dyn Fn(usize, usize) -> Result<()>,
+) -> Result<Vec<DynamicImage>> {
     if path
         .extension()
         .is_some_and(|s| s.eq_ignore_ascii_case("pdf"))
@@ -23,7 +31,9 @@ pub fn images(path: &Path) -> Result<Vec<DynamicImage>> {
         return pdf
             .pages()
             .iter()
-            .map(|page| {
+            .enumerate()
+            .map(|(i, page)| {
+                notify(i + 1, pdf.pages().len())?;
                 let pixels = hayro::render(
                     page,
                     &cache,
@@ -45,6 +55,17 @@ pub fn images(path: &Path) -> Result<Vec<DynamicImage>> {
     Ok(vec![im])
 }
 
+pub fn reader_crop(region: &Region, im: &DynamicImage) -> DynamicImage {
+    let crop = region.crop(im);
+    if region.kind == "header" && crop.height() < 48 {
+        return crop.resize_exact(
+            crop.width() * 2,
+            crop.height() * 2,
+            image::imageops::FilterType::CatmullRom,
+        );
+    }
+    crop
+}
 pub fn prepare(
     path: &Path,
     dir: &Path,
@@ -54,7 +75,14 @@ pub fn prepare(
 ) -> Result<Vec<(Region, DynamicImage)>> {
     fs::create_dir_all(dir)?;
     let mut crops = vec![];
-    let pages = images(path)?;
+    let pages = render_pages(path, &|page, count| {
+        ensure!(
+            !cancel.load(std::sync::atomic::Ordering::Relaxed),
+            "Cancelled"
+        );
+        progress(format!("Opening page {page} of {count}…"));
+        Ok(())
+    })?;
     let count = pages.len();
     let single = count == 1;
     for (page, im) in pages.into_iter().enumerate() {
@@ -82,14 +110,7 @@ pub fn prepare(
             }
         }
         for region in regions {
-            let mut crop = region.crop(&im);
-            if region.kind == "header" && crop.height() < 48 {
-                crop = crop.resize_exact(
-                    crop.width() * 2,
-                    crop.height() * 2,
-                    image::imageops::FilterType::CatmullRom,
-                );
-            }
+            let crop = reader_crop(&region, &im);
             crops.push((region, crop));
         }
     }
@@ -106,6 +127,18 @@ pub fn assemble(
     let mut doc = Doc {
         name: path.file_name().unwrap().to_string_lossy().into(),
         pages: crops.last().unwrap().0.page + 1,
+        sources: crops
+            .iter()
+            .zip(primary)
+            .map(|((r, im), raw)| {
+                crate::training::Source::new(
+                    r,
+                    im,
+                    raw,
+                    crops[0].0.kind == "page" && r.kind == "table",
+                )
+            })
+            .collect(),
         ..Default::default()
     };
     if crops[0].0.kind == "page" {
@@ -118,6 +151,9 @@ pub fn assemble(
             )
         };
         doc.units = read(primary);
+        for u in &mut doc.units {
+            u.source = Some(usize::from(u.bbox.is_some()))
+        }
         let other = read(checks);
         for table in [true, false] {
             let plain = other
@@ -189,6 +225,9 @@ pub fn assemble(
             parse::region(&labels, "callouts", region.page, region.bbox())
         };
         let mut units = decode(a);
+        for u in &mut units {
+            u.source = Some(i)
+        }
         let other = decode(b);
         doubts(
             &mut units,

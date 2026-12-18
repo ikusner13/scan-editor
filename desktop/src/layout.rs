@@ -155,7 +155,7 @@ impl Layout {
         let (shape, rel) = outputs[3].try_extract_tensor::<f32>()?;
         let (_, next) = outputs[4].try_extract_tensor::<f32>()?;
         let mut candidates = vec![];
-        for (b, &id) in boxes.chunks_exact(10).zip(qi) {
+        for (b, &id) in boxes.as_chunks::<10>().0.iter().zip(qi) {
             if b[1] <= 0.3 || b[0] < 0. {
                 continue;
             }
