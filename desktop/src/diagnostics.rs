@@ -1,14 +1,20 @@
 use crate::state::Job;
 use std::{backtrace::Backtrace, fs, io::Write, path::Path, sync::Mutex, time::Instant};
 
-const LIMIT: usize = 128 * 1024;
+pub const LIMIT: usize = 128 * 1024;
 static LOCK: Mutex<()> = Mutex::new(());
 
 fn append(root: &Path, message: &str) -> std::io::Result<()> {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let path = root.join("recent.log");
     let line = format!("{} {message}\n", chrono::Utc::now().to_rfc3339());
-    let line = &line[..line.floor_char_boundary(LIMIT)];
+    append_line(root, "recent.log", &line[..line.floor_char_boundary(LIMIT)])
+}
+
+pub fn append_line(root: &Path, name: &str, line: &str) -> std::io::Result<()> {
+    if line.len() > LIMIT {
+        return Ok(());
+    }
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let path = root.join(name);
     if fs::metadata(&path).is_ok_and(|m| m.len() + line.len() as u64 > LIMIT as u64) {
         let old = fs::read_to_string(&path)?;
         let start = old.ceil_char_boundary(
@@ -16,7 +22,8 @@ fn append(root: &Path, message: &str) -> std::io::Result<()> {
                 .saturating_sub((LIMIT - line.len()).min(LIMIT / 2)),
         );
         let mut tmp = tempfile::NamedTempFile::new_in(root)?;
-        tmp.write_all(&old.as_bytes()[start..])?;
+        let tail = old[start..].split_once('\n').map_or("", |(_, tail)| tail);
+        tmp.write_all(tail.as_bytes())?;
         tmp.write_all(line.as_bytes())?;
         tmp.persist(path)?;
     } else {
@@ -43,7 +50,12 @@ pub fn start() -> Option<std::path::PathBuf> {
 fn start_in(root: std::path::PathBuf) -> std::path::PathBuf {
     let _ = fs::create_dir_all(&root);
     let marker = root.join("running");
+    crate::telemetry::startup(&root);
     if marker.exists() {
+        crate::telemetry::error(
+            &root,
+            "Previous session ended unexpectedly or another window was open",
+        );
         let _ = append(
             &root,
             "Previous session did not close cleanly or another window is open",
@@ -61,6 +73,7 @@ fn start_in(root: std::path::PathBuf) -> std::path::PathBuf {
     );
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        crate::telemetry::error(&root, "App panic");
         // Panic payloads may quote the input that triggered the failure.
         let location = info
             .location()
@@ -96,8 +109,15 @@ pub fn timed<T>(step: &'static str, run: impl FnOnce() -> T) -> T {
 }
 
 pub fn error(job: &Job, raw: &str) -> String {
+    format!(
+        "{} ({})",
+        crate::ui::error_message(job, raw),
+        error_detail(raw)
+    )
+}
+pub fn error_detail(raw: &str) -> &'static str {
     // Never interpolate an arbitrary decoder, filesystem or server error.
-    let detail = [
+    [
         "Permission denied",
         "Access denied",
         "No readable regions",
@@ -115,8 +135,7 @@ pub fn error(job: &Job, raw: &str) -> String {
     ]
     .into_iter()
     .find(|s| raw.contains(s))
-    .unwrap_or("Details withheld");
-    format!("{} ({detail})", crate::ui::error_message(job, raw))
+    .unwrap_or("Details withheld")
 }
 
 #[test]
@@ -161,4 +180,7 @@ fn panic_survives_restart_without_its_payload() {
     let log = fs::read_to_string(tmp.path().join("recent.log")).unwrap();
     assert!(log.contains("Panic diagnostics.rs:") && !log.contains("SECRET"));
     assert!(log.contains("Previous session did not close cleanly"));
+    let record = fs::read_to_string(tmp.path().join("telemetry.jsonl")).unwrap();
+    assert!(record.contains("App panic") && !record.contains("SECRET"));
+    assert!(record.contains("Previous session"));
 }

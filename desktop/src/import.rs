@@ -315,10 +315,10 @@ pub fn import(
     path: &Path,
     dir: &Path,
     engines: &Engines,
+    read: &crate::telemetry::Read,
     progress: &dyn Fn(Progress),
 ) -> Result<Doc> {
-    use crate::diagnostics::timed;
-    let crops = timed("Import layout", || {
+    let crops = read.step("Import layout", || {
         prepare(
             path,
             dir,
@@ -327,11 +327,18 @@ pub fn import(
             engines,
         )
     })?;
-    let primary = timed("Import primary", || engines.read(false, &crops, progress))?;
+    read.layout(crops.last().unwrap().0.page + 1, crops.len());
+    let primary = read.step("Import primary", || {
+        engines.read(false, Some(read), &crops, progress)
+    })?;
     let checks = (!engines.quick_read)
-        .then(|| timed("Import checker", || engines.read(true, &crops, progress)))
+        .then(|| {
+            read.step("Import checker", || {
+                engines.read(true, Some(read), &crops, progress)
+            })
+        })
         .transpose()?;
-    timed("Import assembly", || {
+    read.step("Import assembly", || {
         assemble(path, dir, &crops, &primary, checks.as_deref())
     })
 }
@@ -361,7 +368,7 @@ fn benchmark() -> Result<()> {
         jobs.push((path, dir, start..crops.len()));
     }
     let run = |checker: bool| -> Result<Vec<String>> {
-        let readings = engines.read(checker, &crops, &|s| println!("{s}"))?;
+        let readings = engines.read(checker, None, &crops, &|s| println!("{s}"))?;
         for (_, dir, range) in &jobs {
             let raw = range
                 .clone()

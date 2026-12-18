@@ -158,6 +158,7 @@ impl State {
     fn fail(&mut self, job: Job, e: impl std::fmt::Display) {
         self.details = false;
         crate::diagnostics::log(&crate::diagnostics::error(&job, &e.to_string()));
+        crate::telemetry::failure(&self.root, &job, &e.to_string());
         self.job = job;
         self.problem = Some(e.to_string())
     }
@@ -384,23 +385,26 @@ impl State {
             self.power = crate::power::current();
             crate::diagnostics::log(&format!("Read {:?}", self.power));
         }
+        let read = crate::telemetry::Read::start(&self.root, engines.quick_read, self.power);
         let dir = self.root.join("documents").join(Uuid::new_v4().to_string());
         self.work(
             Job::Import(path.clone()),
             "Getting ready to read",
             move |send| {
-                let result = import::import(&path, &dir, &engines, &|p| send(Update::Status(p)));
+                let result =
+                    import::import(&path, &dir, &engines, &read, &|p| send(Update::Status(p)));
                 if result.is_err() || engines.cancel.load(Ordering::Relaxed) {
                     let _ = fs::remove_dir_all(&dir);
                     result?;
                     anyhow::bail!("Cancelled")
                 }
                 send(Update::Status("Opening your editable document".into()));
-                let loaded = crate::diagnostics::timed("Import open editor", || Self::load(&dir))?;
+                let loaded = read.step("Import open editor", || Self::load(&dir))?;
                 if engines.cancel.load(Ordering::Relaxed) {
                     let _ = fs::remove_dir_all(&dir);
                     anyhow::bail!("Cancelled")
                 }
+                read.finish(loaded.0.pages, loaded.0.sources.len());
                 Ok(Update::Open(dir, loaded))
             },
         )

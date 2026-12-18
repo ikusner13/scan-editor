@@ -3216,6 +3216,7 @@ dependencies = [
  "libloading",
  "lopdf",
  "ort",
+ "percent-encoding",
  "regex",
  "rfd",
  "rune",
