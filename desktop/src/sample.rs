@@ -11,9 +11,11 @@ pub fn sample(s: &mut State) {
     // Replay an earlier misreading so the demo has a correction to make.
     doc.units[28].text = "63.00".into();
     doc.units[28].original = "63.00".into();
+    doc.units[28].flags[0].replacement = Some("65.00".into());
     doc.units[28].flags[0].alt = "read “65.00”".into();
     doc.units[11].flags.push(crate::doc::Flag {
         range: 0..10,
+        replacement: None,
         alt: "read “Demol ition”".into(),
     });
     doc.name = "Invoice · March 18, 2026".into();
@@ -79,9 +81,13 @@ fn workflow() {
     assert!(rt.state.doc.moved.is_empty());
     click(&mut rt, "red");
     assert!(rt.state.red);
+    click(&mut rt, "export");
     click(&mut rt, "clean");
+    click(&mut rt, "done");
+    click(&mut rt, "export");
     click(&mut rt, "attach");
     click(&mut rt, "red-pdf");
+    click(&mut rt, "done");
     let dir = rt.state.dir.clone();
     for (kind, pages) in [("clean", 1), ("redline", 2)] {
         let file = dir.join(format!("{kind}.pdf"));
@@ -95,4 +101,69 @@ fn workflow() {
     click(&mut rt, "tab-2");
     click(&mut rt, "check-11-0");
     assert_eq!(rt.state.doc.log.last().unwrap().kind, "Checked");
+}
+
+pub fn setup(s: &mut State) {
+    s.fixture = true;
+    s.busy = true;
+    let mut progress = crate::setup::Setup::new(&s.root.join("demo"));
+    progress.done = [progress.total[0], progress.total[1], 679000000, 0];
+    progress.step = 2;
+    progress.file = "PaddleOCR-VL-1.8-GGUF-mmproj.gguf".into();
+    progress.started -= std::time::Duration::from_secs(45);
+    s.started = Some(progress.started);
+    s.setup_progress = progress;
+}
+pub fn busy(s: &mut State, title: &str) {
+    s.fixture = true;
+    s.busy = true;
+    s.status = title.into();
+    s.job = crate::state::Job::Import("scan.pdf".into());
+    s.started = Some(std::time::Instant::now() - std::time::Duration::from_secs(16));
+}
+pub fn error(s: &mut State, raw: &str) {
+    s.fixture = true;
+    s.problem = Some(raw.into());
+}
+
+pub fn diagram(s: &mut State) {
+    use crate::doc::Unit;
+    s.fixture = true;
+    s.root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/renders");
+    let dir = s.root.join("diagram");
+    fs::create_dir_all(&dir).unwrap();
+    let scan = image::open("../samples/diagram.png").unwrap();
+    scan.save(dir.join("0.png")).unwrap();
+    scan.crop_imm(157, 328, 930, 335)
+        .save(dir.join("figure.png"))
+        .unwrap();
+    let mut doc = Doc {
+        name: "Drain layout".into(),
+        pages: 1,
+        ..Default::default()
+    };
+    for (kind, value) in [
+        ("doc_title", "Basement Drain Layout"),
+        (
+            "text",
+            "The sketch below shows how the new drain line runs from the laundry corner to the main stack. Flow goes from left to right.",
+        ),
+        ("image", ""),
+        (
+            "callouts",
+            "Laundry sink · Cleanout A · Main stack · Floor drain · 38 ft · 12 ft",
+        ),
+        ("figure_title", "Figure 1. Drain line plan, not to scale."),
+    ] {
+        doc.units.push(Unit {
+            kind: kind.into(),
+            text: value.into(),
+            original: value.into(),
+            title: kind == "doc_title",
+            figure: (kind == "image").then(|| "figure.png".into()),
+            ..Default::default()
+        });
+    }
+    doc.save(&dir).unwrap();
+    s.open(dir)
 }

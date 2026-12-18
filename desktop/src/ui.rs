@@ -15,7 +15,9 @@ fn c(rgb: u32) -> Color {
     Color::srgb(rgb)
 }
 fn label(s: impl Into<String>) -> El {
-    text(s.into()).font(type_::LABEL).color(c(MUTED))
+    text(s.into())
+        .font(TextStyle::new(14., 450.).lh(20.))
+        .color(c(MUTED))
 }
 fn button(
     key: &str,
@@ -42,6 +44,199 @@ fn button(
         )
         .on_press(action)
 }
+use crate::state::Job;
+fn heading(title: &str) -> El {
+    text(title.to_owned())
+        .font(TextStyle::new(25., 650.).lh(33.))
+        .color(c(INK))
+        .wrap()
+}
+fn panel(title: &str) -> El {
+    col()
+        .w(680.)
+        .padding(32.)
+        .radius(16.)
+        .gap(16.)
+        .fill(c(PAPER))
+        .child(
+            text("SCAN EDITOR")
+                .font(TextStyle::new(13., 700.))
+                .color(c(TEAL)),
+        )
+        .child(heading(title))
+}
+fn screen(content: El) -> El {
+    col()
+        .w_full()
+        .h_full()
+        .fill(c(BG))
+        .scroll(ScrollSpec::default())
+        .items_center()
+        .pt(44.)
+        .pb(36.)
+        .child(content)
+}
+fn details(mut p: El, s: &State, value: &str) -> El {
+    p = p.child(row().child(button(
+        "details",
+        if s.details { "Hide details" } else { "Details" },
+        false,
+        |s| s.details = !s.details,
+    )));
+    if s.details {
+        p = p.child(label(value).wrap())
+    }
+    p
+}
+fn problem(s: &State, error: &str) -> El {
+    let lower = error.to_lowercase();
+    let msg = if [
+        "space left",
+        "disk full",
+        "disk is full",
+        "os error 112",
+        "os error 28",
+        "not enough space",
+    ]
+    .iter()
+    .any(|v| lower.contains(v))
+    {
+        "There isn’t enough room on this computer. Free up disk space and try again."
+    } else if lower.contains("checksum") {
+        "A download was damaged. Check your internet connection and try again."
+    } else if lower.contains("missing local file") {
+        "A reading tool is missing. Restore it from a backup, then try again. Details shows the missing file."
+    } else {
+        match s.job {
+            Job::Setup => {
+                "Setup couldn’t finish. Check your internet connection and make sure you can save files on this computer."
+            }
+            Job::Save => {
+                "Your latest edits couldn’t be saved. Keep this document open, check disk space and try again."
+            }
+            Job::Import(_) => {
+                "We couldn’t read this scan. Check that the file opens and the text is visible. Try again or choose another scan."
+            }
+            Job::Open(_) => {
+                "We couldn’t open this document. Check that the original pages are still in your documents folder."
+            }
+            Job::Export(_) => {
+                "The PDF couldn’t be saved. Close any open copy and try saving in another folder."
+            }
+            Job::Folder(_) => "The folder couldn’t be opened. Check that it’s still available.",
+        }
+    };
+    let mut buttons = row()
+        .gap(10.)
+        .child(button("retry", "Try again", true, State::retry));
+    if !matches!(s.job, Job::Setup | Job::Save) {
+        buttons = buttons.child(button("back", "Go back", false, |s| s.problem = None))
+    }
+    screen(details(
+        panel("Something needs your attention")
+            .child(label(msg).wrap())
+            .child(buttons),
+        s,
+        error,
+    ))
+}
+fn working(s: &State) -> El {
+    let elapsed = s.started.map_or(0, |t| t.elapsed().as_secs());
+    let timer = label(format!(
+        "Time elapsed   {}:{:02}",
+        elapsed / 60,
+        elapsed % 60
+    ));
+    if !matches!(s.job, Job::Setup) {
+        let mut p = panel(&s.status).child(timer);
+        if matches!(s.job, Job::Import(_) | Job::Open(_)) {
+            p = p
+                .child(label("Your original file stays unchanged."))
+                .child(row().child(button("cancel-read", "Cancel", false, State::cancel)))
+        }
+        return screen(p);
+    }
+    let state = &s.setup_progress;
+    let (summary, ratio) = state.summary();
+    let mut p=panel("Setting up Scan Editor (one time only)")
+        .child(label("We’re downloading reading tools to this computer so you can work offline afterwards, and your documents never leave this computer.").wrap())
+        .child(el().w(616.).h(10.).radius(5.).fill(c(LINE)).child(el().w(616.*ratio).h(10.).radius(5.).fill(c(TEAL))))
+        .child(row().child(text(summary).color(c(TEAL)).font(type_::TITLE)).child(el().grow(1.)).child(timer));
+    for (i, title) in [
+        "Reading tools",
+        "Page layout model",
+        "Main reader",
+        "Second reader for double-checking",
+        "Checking the downloads are intact",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let done = i < 4 && state.total[i] == state.done[i];
+        let active = state.step == i && !done;
+        let status = if done {
+            "Done".into()
+        } else if !active {
+            "Waiting".into()
+        } else if i == 4 {
+            "Checking…".into()
+        } else {
+            format!(
+                "Downloading · {} of {} MB",
+                state.done[i] / 1_000_000,
+                state.total[i].div_ceil(1_000_000)
+            )
+        };
+        p = p.child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(12.)
+                .child(el().size(10., 10.).radius(5.).fill(c(if active {
+                    0xd67b21
+                } else if done {
+                    TEAL
+                } else {
+                    LINE
+                })))
+                .child(text(*title).font(TextStyle::new(15., 500.)).color(c(INK)))
+                .child(el().grow(1.))
+                .child(label(status).color(c(if active || done { TEAL } else { MUTED }))),
+        )
+    }
+    p=p.child(el().w_full().h(1.).fill(c(LINE)))
+       .child(label("You can close the app. Completed files are kept. The unfinished file starts over next time.").wrap())
+       .child(row().gap(12.).child(label("Open a scan (available after setup)").padding(10.).radius(7.).fill(c(BG))));
+    screen(details(p, s, &state.file))
+}
+fn export_options(s: &State) -> El {
+    screen(panel("Save as PDF")
+    .child(label("A clean copy contains the corrected text and figures only. A marked-up copy also shows what you changed, your highlights and notes.").wrap())
+    .child(row().child(button("attach",if s.attach{"✓ Attach original scan"}else{"Attach original scan"},s.attach,|s|s.attach=!s.attach)))
+    .child(label("This adds the original pages at the end of the PDF.").wrap())
+    .child(row().gap(10.).child(button("clean","Clean copy",true,|s|s.export(false))).child(button("red-pdf","Marked-up copy",true,|s|s.export(true))).child(button("back","Cancel",false,|s|s.options=false))))
+}
+fn settings(s: &State) -> El {
+    screen(
+        panel("Settings")
+            .child(label("Editing").color(c(TEAL)))
+            .child(row().child(button(
+                "show-hint",
+                if s.hide_hint {
+                    "Show editing tips"
+                } else {
+                    "Hide editing tips"
+                },
+                false,
+                State::toggle_hint,
+            )))
+            .child(
+                label("Choose whether to show a short reminder when you open a document.").wrap(),
+            )
+            .child(row().child(button("done", "Done", true, |s| s.settings = false))),
+    )
+}
+
 fn home(s: &State) -> El {
     let mut list = col()
         .w(600.)
@@ -61,19 +256,12 @@ fn home(s: &State) -> El {
         )
         .child(
             row()
-                .child(button(
-                    "choose",
-                    if s.busy {
-                        "Preparing…"
-                    } else {
-                        "Open a scan"
-                    },
-                    true,
-                    State::choose,
-                ))
+                .child(button("choose", "Open a scan", true, State::choose))
                 .gap(14.)
                 .items_center()
-                .child(label("PNG, JPG or PDF")),
+                .child(label("PNG, JPG or PDF"))
+                .child(el().grow(1.))
+                .child(button("settings", "Settings", false, |s| s.settings = true)),
         )
         .child(label(s.status.clone()).wrap())
         .child(el().w_full().h(1.).fill(c(LINE)))
@@ -281,6 +469,7 @@ fn scans(s: &State, width: f32) -> El {
             .pixels(&im.pixels);
         if let Some(u) = s
             .hover
+            .or(s.active)
             .and_then(|i| s.doc.units.get(i))
             .filter(|u| u.page == i)
             && let Some([x, y, w, h]) = u.bbox
@@ -318,6 +507,10 @@ fn sidebar(s: &State, width: f32) -> El {
         .min_h(0.)
         .gap(8.)
         .scroll(ScrollSpec::default());
+    if s.tab == 2 && s.doc.units.iter().any(|u| !u.flags.is_empty()) {
+        list = list
+            .child(label("The two readers saw this differently. Check it against the scan.").wrap())
+    }
     let mut count = 0;
     for (i, u) in s.doc.units.iter().enumerate() {
         let entry = || card(i, u.label(i));
@@ -361,20 +554,69 @@ fn sidebar(s: &State, width: f32) -> El {
             2 => {
                 for (j, f) in u.flags.iter().enumerate() {
                     count += 1;
+                    let mut item = entry();
+                    if let Some(value) = f.replacement.clone() {
+                        let range = f.range.clone();
+                        item = item.child(button(
+                            &format!("use-{i}-{j}"),
+                            "Use the second reading",
+                            false,
+                            move |s| {
+                                let mut corrected = s.doc.units[i].text.clone();
+                                corrected.replace_range(range.clone(), &value);
+                                s.fields[i] = rune::TextEdit::new(&corrected);
+                                s.edit(i);
+                            },
+                        ));
+                    }
                     list = list.child(
-                        entry()
-                            .child(
-                                text(format!("“{}” · GLM {}", &u.text[f.range.clone()], f.alt))
-                                    .font(type_::BODY)
-                                    .wrap()
-                                    .color(c(INK)),
-                            )
-                            .child(button(
-                                &format!("check-{i}-{j}"),
-                                "It's right",
-                                false,
-                                move |s| s.check(i, j),
-                            )),
+                        item.child(
+                            text(format!(
+                                "“{}” · The second reader {}",
+                                &u.text[f.range.clone()],
+                                f.alt
+                            ))
+                            .font(type_::BODY)
+                            .wrap()
+                            .color(c(INK)),
+                        )
+                        .child(
+                            row()
+                                .gap(8.)
+                                .child({
+                                    let range = f.range.clone();
+                                    row()
+                                        .key(format!("fix-{i}-{j}"))
+                                        .hit()
+                                        .role("button")
+                                        .label("Fix text")
+                                        .focusable(true)
+                                        .px(12.)
+                                        .h(32.)
+                                        .radius(7.)
+                                        .center()
+                                        .fill(c(TEAL))
+                                        .child(text("Fix text").color(c(PAPER)).font(type_::TITLE))
+                                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                                            s.red = false;
+                                            s.active = Some(i);
+                                            s.hover = Some(i);
+                                            s.fields[i].set_selection(range.start, range.end);
+                                            tx.focus(format!("unit-{i}"), false);
+                                            tx.scroll_center(format!("unit-{i}"));
+                                            tx.scroll_center(format!(
+                                                "scan-{}",
+                                                s.doc.units[i].page
+                                            ))
+                                        })
+                                })
+                                .child(button(
+                                    &format!("check-{i}-{j}"),
+                                    "It's right",
+                                    false,
+                                    move |s| s.check(i, j),
+                                )),
+                        ),
                     )
                 }
             }
@@ -390,7 +632,10 @@ fn sidebar(s: &State, width: f32) -> El {
             )
         }
     }
-    for (j, name) in ["Changes", "Notes", "To check", "Log"].iter().enumerate() {
+    for (j, name) in ["Changes", "Notes", "To check", "History"]
+        .iter()
+        .enumerate()
+    {
         tabs = tabs.child(button(&format!("tab-{j}"), *name, j == s.tab, move |s| {
             s.tab = j
         }))
@@ -402,7 +647,7 @@ fn sidebar(s: &State, width: f32) -> El {
                     "Your edits will appear here.",
                     "Select text to highlight it or add a note.",
                     "No disagreements left to check.",
-                    "No activity yet.",
+                    "Your edits, notes and checks will appear here in time order.",
                 ][s.tab],
             )
             .wrap(),
@@ -421,6 +666,32 @@ fn sidebar(s: &State, width: f32) -> El {
         .child(list)
 }
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    if let Some(e) = &s.problem {
+        return problem(s, e);
+    }
+    if s.busy {
+        return working(s);
+    }
+    if let Some(path) = s.saved.clone() {
+        return screen(
+            panel("Saved on this computer")
+                .child(label(path.display().to_string()).wrap())
+                .child(
+                    row()
+                        .gap(12.)
+                        .child(button("folder", "Open folder", true, move |s| {
+                            s.folder(path.clone())
+                        }))
+                        .child(button("done", "Done", false, |s| s.saved = None)),
+                ),
+        );
+    }
+    if s.settings {
+        return settings(s);
+    }
+    if s.options {
+        return export_options(s);
+    }
     if s.scans.is_empty() {
         return home(s);
     }
@@ -444,19 +715,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             s.move_active(1)
         }))
         .child(el().grow(1.))
-        .child(button(
-            "attach",
-            if s.attach {
-                "✓ Attach scan"
-            } else {
-                "Attach scan"
-            },
-            s.attach,
-            |s| s.attach = !s.attach,
-        ))
-        .child(button("clean", "Clean PDF", false, |s| s.export(false)))
-        .child(button("red-pdf", "Redline PDF", true, |s| s.export(true)));
-    let side = 318.;
+        .child(button("settings", "Settings", false, |s| s.settings = true))
+        .child(button("export", "Save as PDF", true, |s| s.options = true));
+    let side = 360.;
     let avail = w - side - 56.;
     let left = avail * 0.46;
     let body = row()
@@ -482,6 +743,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(text(s.doc.name.clone()).color(c(INK)).font(type_::TITLE))
                 .child(label(s.status.clone()).wrap()),
         );
+    if s.hint && !s.hide_hint {
+        main=main.child(row().px(16.).gap(12.).items_center()
+        .child(label("Click text in the middle to edit. Every edit is tracked automatically. Use Changes to restore the original. Select text to highlight or add a note.").wrap())
+        .child(button("dismiss","Got it",false,State::toggle_hint)));
+    }
     if let Some((i, r)) = &s.pending {
         main = main.child(
             row()
@@ -510,5 +776,21 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(button("cancel", "Cancel", false, |s| s.pending = None)),
         );
     }
-    main.child(body).pb(16.)
+    main.child(
+        row()
+            .px(16.)
+            .gap(12.)
+            .child(label("ORIGINAL SCAN").w(left))
+            .child(
+                label(if s.red {
+                    "PREVIEW OF CHANGES"
+                } else {
+                    "EDITABLE TEXT"
+                })
+                .w(avail - left),
+            )
+            .child(label("REVIEW")),
+    )
+    .child(body)
+    .pb(16.)
 }

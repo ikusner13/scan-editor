@@ -319,7 +319,7 @@ pub fn export(doc: &Doc, dir: &Path, dest: &Path, red: bool, attach: bool) -> Re
                 });
                 continue;
             }
-            let body = runs(u, red, Some(notes.len()));
+            let body = runs(u, red, red.then_some(notes.len()));
             for n in &u.notes {
                 notes.push(format!("[{}] “{}”  {}", notes.len() + 1, n.quote, n.body));
             }
@@ -337,7 +337,7 @@ pub fn export(doc: &Doc, dir: &Path, dest: &Path, red: bool, attach: bool) -> Re
             layout.page(&mut pdf, &font)
         }
     }
-    if !notes.is_empty() {
+    if red && !notes.is_empty() {
         layout.label("Notes and highlights", true);
         for n in notes {
             layout.label(n, false)

@@ -49,12 +49,23 @@ pub fn prepare(
     path: &Path,
     dir: &Path,
     layout: &mut Layout,
+    progress: &dyn Fn(String),
+    cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<Vec<(Region, DynamicImage)>> {
     fs::create_dir_all(dir)?;
     let mut crops = vec![];
     let pages = images(path)?;
-    let single = pages.len() == 1;
+    let count = pages.len();
+    let single = count == 1;
     for (page, im) in pages.into_iter().enumerate() {
+        ensure!(
+            !cancel.load(std::sync::atomic::Ordering::Relaxed),
+            "Cancelled"
+        );
+        progress(format!(
+            "Reading page {} of {count}…   Finding the layout",
+            page + 1
+        ));
         im.save(dir.join(format!("{page}.png")))?;
         let regions = layout.detect(&im, page)?;
         if single && crate::layout::simple(&regions, im.width()) {
@@ -222,7 +233,13 @@ pub fn import(
     engines: &Engines,
     progress: &dyn Fn(String),
 ) -> Result<Doc> {
-    let crops = prepare(path, dir, &mut Layout::load(&engines.layout)?)?;
+    let crops = prepare(
+        path,
+        dir,
+        &mut Layout::load(&engines.layout)?,
+        progress,
+        &engines.cancel,
+    )?;
     let primary = engines.read(false, &crops, progress)?;
     let checks = engines.read(true, &crops, progress)?;
     assemble(path, dir, &crops, &primary, &checks)
@@ -231,7 +248,7 @@ pub fn import(
 #[ignore = "downloads models and runs both engines"]
 fn benchmark() -> Result<()> {
     let root = Path::new("../.runs");
-    let engines = Engines::setup(&root.join("gguf"), &|s| println!("{s}"))?;
+    let engines = Engines::setup(&root.join("gguf"), &|s| println!("{}", s.file))?;
     let mut layout = Layout::load(&engines.layout)?;
     let picked = std::env::var("SCAN_EDITOR_SAMPLES")
         .unwrap_or_else(|_| "invoice_awful,form_awful,letter_awful,invoice_rough,invoice".into());
@@ -247,7 +264,7 @@ fn benchmark() -> Result<()> {
         let dir = root.join("desktop").join(stem);
         let path = Path::new("../samples").join(&file);
         let start = crops.len();
-        crops.extend(prepare(&path, &dir, &mut layout)?);
+        crops.extend(prepare(&path, &dir, &mut layout, &|_| {}, &engines.cancel)?);
         println!("{stem}: {start}..{}", crops.len());
         jobs.push((path, dir, start..crops.len()));
     }

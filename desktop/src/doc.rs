@@ -8,6 +8,8 @@ use std::{fs, ops::Range, path::Path};
 pub struct Flag {
     pub range: Range<usize>,
     pub alt: String,
+    #[serde(default)]
+    pub replacement: Option<String>,
 }
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Note {
@@ -15,7 +17,7 @@ pub struct Note {
     pub quote: String,
     pub body: String,
 }
-#[derive(Serialize, Deserialize, Default, Debug)]
+#[derive(Serialize, Deserialize, Clone, Default, Debug)]
 #[serde(default)]
 pub struct Unit {
     pub kind: String,
@@ -30,7 +32,7 @@ pub struct Unit {
     pub flags: Vec<Flag>,
     pub notes: Vec<Note>,
 }
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Join {
     pub page: usize,
     pub bbox: BoxPx,
@@ -110,7 +112,7 @@ impl Unit {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Event {
     pub at: String,
     pub unit: usize,
@@ -118,7 +120,7 @@ pub struct Event {
     pub before: String,
     pub after: String,
 }
-#[derive(Serialize, Deserialize, Default, Debug)]
+#[derive(Serialize, Deserialize, Clone, Default, Debug)]
 pub struct Doc {
     pub name: String,
     pub units: Vec<Unit>,
@@ -267,6 +269,7 @@ pub fn doubts(units: &mut [Unit], checker: &str) {
         }
         let mut span = op.old_range();
         let alt = raw[op.new_range()].join(" ");
+        let replacement = (span.len() == 1 && op.new_range().len() == 1).then(|| alt.clone());
         let description = if span.is_empty() {
             let i = span.start.min(positions.len().saturating_sub(1));
             span = i..i + 1;
@@ -280,6 +283,7 @@ pub fn doubts(units: &mut [Unit], checker: &str) {
             units[*i].flags.push(Flag {
                 range: r.clone(),
                 alt: description.clone(),
+                replacement: replacement.clone(),
             });
         }
     }

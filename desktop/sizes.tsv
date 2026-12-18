@@ -1,0 +1,13 @@
+17775148	llama-b13435-bin-macos-arm64.tar.gz
+20100607	llama-b13435-bin-ubuntu-arm64.tar.gz
+24713351	llama-b13435-bin-ubuntu-x64.tar.gz
+15445013	llama-b13435-bin-win-cpu-arm64.zip
+27614131	llama-b13435-bin-win-cpu-x64.zip
+19113886	llama-b13435-bin-win-vulkan-arm64.zip
+30929806	llama-b13435-bin-win-vulkan-x64.zip
+136832715	inference.onnx
+1482	inference.yml
+881770560	PaddleOCR-VL-1.8-GGUF-mmproj.gguf
+935768736	PaddleOCR-VL-1.8-GGUF.gguf
+950433408	GLM-OCR-Q8_0.gguf
+484403648	mmproj-GLM-OCR-Q8_0.gguf

@@ -1,8 +1,13 @@
+use crate::setup::{self, Setup};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use image::DynamicImage;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::{
     fs,
     io::{Cursor, Read, Write},
@@ -14,7 +19,7 @@ use std::{
 };
 use uuid::Uuid;
 
-fn download(root: &Path, line: &str, progress: &dyn Fn(String)) -> Result<PathBuf> {
+fn download(root: &Path, line: &str, progress: &dyn Fn(u64)) -> Result<PathBuf> {
     let (hash, url) = line.split_once('\t').unwrap();
     let name = url.rsplit('/').next().unwrap();
     let dest = root.join(name);
@@ -25,7 +30,7 @@ fn download(root: &Path, line: &str, progress: &dyn Fn(String)) -> Result<PathBu
         !root.join("installed").exists(),
         "Missing local file {name}. Restore the file from backup to keep working offline."
     );
-    progress(format!("Downloading {name}"));
+    progress(0);
     let mut response = ureq::get(url).call()?;
     let mut reader = response.body_mut().as_reader();
     let mut tmp = tempfile::NamedTempFile::new_in(root)?;
@@ -40,7 +45,7 @@ fn download(root: &Path, line: &str, progress: &dyn Fn(String)) -> Result<PathBu
         tmp.write_all(&buffer[..n])?;
         sha.update(&buffer[..n]);
         if (total + n) / 1_000_000 > total / 1_000_000 {
-            progress(format!("{name}  •  {} MB", (total + n) / 1_000_000))
+            progress((total + n) as u64)
         }
         total += n;
     }
@@ -65,22 +70,12 @@ fn executable(dir: &Path) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-fn install(root: &Path, platform: &str, progress: &dyn Fn(String)) -> Result<PathBuf> {
-    let arch = if cfg!(target_arch = "aarch64") {
-        "arm64"
-    } else {
-        "x64"
-    };
-    let target = format!("{platform}-{arch}.");
-    let line = include_str!("../releases.tsv")
-        .lines()
-        .find(|l| l.contains(&target))
-        .context("No bundled runtime for this platform")?;
+fn install(root: &Path, line: &str, archive: &Path) -> Result<PathBuf> {
     let dir = root.join(line.split_once('\t').unwrap().0);
     if let Some(exe) = executable(&dir) {
         return Ok(exe);
     }
-    let archive = download(root, line, progress)?;
+
     let file = fs::File::open(&archive)?;
     let tmp = tempfile::tempdir_in(root)?;
     if cfg!(windows) {
@@ -99,49 +94,66 @@ fn install(root: &Path, platform: &str, progress: &dyn Fn(String)) -> Result<Pat
 #[derive(Clone)]
 pub struct Engines {
     pub layout: PathBuf,
+    pub cancel: Arc<AtomicBool>,
     servers: Vec<PathBuf>,
     models: Vec<PathBuf>,
 }
 impl Engines {
-    pub fn setup(root: &Path, progress: &dyn Fn(String)) -> Result<Self> {
-        fs::create_dir_all(root)?;
-        let servers = if let Some(path) = std::env::var_os("SCAN_EDITOR_LLAMA") {
-            vec![path.into()]
-        } else if cfg!(windows) {
-            vec![
-                install(root, "win-vulkan", progress)?,
-                install(root, "win-cpu", progress)?,
-            ]
-        } else {
-            vec![install(
-                root,
-                if cfg!(target_os = "macos") {
-                    "macos"
-                } else {
-                    "ubuntu"
-                },
-                progress,
-            )?]
-        };
-        let models = include_str!("../models.tsv")
-            .lines()
-            .map(|line| download(root, line, progress))
-            .collect::<Result<_>>()?;
-        if !root.join("installed").exists() {
-            fs::write(root.join("installed"), b"")?
-        }
+    pub fn setup(root: &Path, progress: &dyn Fn(Setup)) -> Result<Self> {
         let layout = root.join("layout-v4");
         fs::create_dir_all(&layout)?;
-        for line in include_str!("../layout.tsv").lines() {
-            download(&layout, line, progress)?;
+        let mut status = Setup::new(root);
+        let mut servers = std::env::var_os("SCAN_EDITOR_LLAMA")
+            .map(PathBuf::from)
+            .into_iter()
+            .collect::<Vec<_>>();
+        let mut models = vec![];
+        let mut verify = vec![];
+        for (step, line, dir) in setup::plan(root) {
+            let name = line.rsplit('/').next().unwrap();
+            status.step = step;
+            status.file = name.into();
+            let base = status.done[step];
+            let existed = dir.join(name).exists();
+            let file = download(&dir, line, &|bytes| {
+                let mut update = status.clone();
+                update.done[step] = base + bytes.min(setup::size(name));
+                progress(update);
+            })?;
+            if !existed {
+                status.done[step] += setup::size(name);
+            }
+            progress(status.clone());
+            if !dir.join("installed").exists() {
+                verify.push((line, file.clone()));
+            }
+            match step {
+                0 => servers.push(install(root, line, &file)?),
+                1 => (),
+                _ => models.push(file),
+            }
         }
-        if !layout.join("installed").exists() {
-            fs::write(layout.join("installed"), b"")?
+        status.step = 4;
+        for (line, file) in verify {
+            status.file = file.file_name().unwrap().to_string_lossy().into();
+            progress(status.clone());
+            let mut hash = Sha256::new();
+            std::io::copy(&mut fs::File::open(&file)?, &mut hash)?;
+            if format!("{:x}", hash.finalize()) != line.split_once('\t').unwrap().0 {
+                fs::remove_file(file)?;
+                bail!("Checksum failed for {}", status.file)
+            }
+        }
+        for dir in [root, &layout] {
+            if !dir.join("installed").exists() {
+                fs::write(dir.join("installed"), b"")?
+            }
         }
         Ok(Self {
             servers,
             models,
             layout,
+            cancel: Default::default(),
         })
     }
 
@@ -152,25 +164,40 @@ impl Engines {
         progress: &dyn Fn(String),
     ) -> Result<Vec<String>> {
         let (model, proj, prompt, name) = if checker {
-            (2, 3, "Text Recognition:", "GLM")
+            (
+                2,
+                3,
+                "Text Recognition:",
+                "Double-checking with a second reader",
+            )
         } else {
-            (1, 0, "OCR:", "Paddle")
+            (1, 0, "OCR:", "Reading text")
         };
         let mut errors = vec![];
         for path in &self.servers {
-            progress(format!("Starting {name}…"));
+            ensure!(!self.cancel.load(Ordering::Relaxed), "Cancelled");
+            progress(format!("Getting ready to read  ·  {name}"));
             let run = || -> Result<Vec<_>> {
-                let start = || Server::start(path, &self.models[model], &self.models[proj]);
+                let start = || {
+                    Server::start(
+                        path,
+                        &self.models[model],
+                        &self.models[proj],
+                        self.cancel.clone(),
+                    )
+                };
                 let mut server = start()?;
                 pages
                     .iter()
                     .enumerate()
                     .map(|(i, (region, image))| {
+                        ensure!(!self.cancel.load(Ordering::Relaxed), "Cancelled");
                         progress(format!(
-                            "{name}  •  Region {} of {} ({})",
+                            "Reading page {} of {}…   {name}   ·   Part {} of {}",
+                            region.page + 1,
+                            pages.last().unwrap().0.page + 1,
                             i + 1,
-                            pages.len(),
-                            region.kind
+                            pages.len()
                         ));
                         let instruction = match region.kind.as_str() {
                             "table" => "Table Recognition:",
@@ -207,7 +234,7 @@ impl Engines {
 }
 
 struct Server {
-    child: Child,
+    child: Arc<std::sync::Mutex<Child>>,
     url: String,
     key: String,
     client: ureq::Agent,
@@ -219,12 +246,13 @@ impl Drop for Server {
 }
 impl Server {
     fn stop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let mut child = self.child.lock().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 impl Server {
-    fn start(path: &Path, model: &Path, proj: &Path) -> Result<Self> {
+    fn start(path: &Path, model: &Path, proj: &Path, cancel: Arc<AtomicBool>) -> Result<Self> {
         let port = TcpListener::bind("127.0.0.1:0")?
             .local_addr()?
             .port()
@@ -258,18 +286,32 @@ impl Server {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?;
-        let mut s = Self {
+        let child = Arc::new(std::sync::Mutex::new(child));
+        let weak = Arc::downgrade(&child);
+        thread::spawn(move || {
+            while weak.strong_count() > 0 {
+                if cancel.load(Ordering::Relaxed) {
+                    if let Some(child) = weak.upgrade() {
+                        let _ = child.lock().unwrap().kill();
+                    }
+                    break;
+                }
+                thread::sleep(Duration::from_millis(100))
+            }
+        });
+        let s = Self {
             child,
             url: format!("http://127.0.0.1:{port}"),
             key,
             client: ureq::Agent::config_builder()
                 .proxy(None)
                 .max_redirects(0)
+                .timeout_global(Some(Duration::from_secs(600)))
                 .build()
                 .into(),
         };
         loop {
-            if let Some(code) = s.child.try_wait()? {
+            if let Some(code) = s.child.lock().unwrap().try_wait()? {
                 bail!("llama-server exited ({code})")
             }
             if s.client.get(format!("{}/health", s.url)).call().is_ok() {
