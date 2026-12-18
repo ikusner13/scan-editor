@@ -284,7 +284,7 @@ mod tests {
             &dir,
             &[(r, crop)],
             &[RAW.into()],
-            &[RAW.replace("63", "65")],
+            Some(&[RAW.replace("63", "65")]),
         )
         .unwrap();
         let mut s = State::default();
@@ -379,7 +379,8 @@ mod tests {
             "Starts".into(),
             "here.".into(),
         ];
-        let mut doc = crate::import::assemble(Path::new("test.pdf"), dir, &crops, &raw, &raw)?;
+        let mut doc =
+            crate::import::assemble(Path::new("test.pdf"), dir, &crops, &raw, Some(&raw))?;
         doc.edit(5, "77".into(), false);
         assert_eq!(target(&doc, 1, 5).0, raw[1].replace("63", "77"));
         doc.edit(6, "Débuts here.".into(), false);

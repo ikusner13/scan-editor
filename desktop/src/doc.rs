@@ -155,6 +155,8 @@ pub struct Doc {
     pub log: Vec<Event>,
     pub pages: usize,
     #[serde(default)]
+    pub quick_read: bool,
+    #[serde(default)]
     pub sources: Vec<crate::training::Source>,
     #[serde(default)]
     pub order: Vec<usize>,

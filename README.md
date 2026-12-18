@@ -13,13 +13,17 @@ If something goes wrong, click **Send feedback**, choose what to include, click 
 
 ## First time you open it
 
-The app downloads its reading tools once, about 3.5 GB. Keep the internet on and leave the app open. A progress bar shows how far along it is. When it finishes, the **Open a scan** button turns on. After that, the app works without the internet.
+The app downloads its reading tools once, about 2.73 GB. Upgrading from 0.2.0 downloads just the new reader, about 1.10 GB. Keep the internet on and leave the app open. A progress bar shows how far along it is. When it finishes, the **Open a scan** button turns on. After that, the app works without the internet.
 
 ## Using it
 
+**Quick read** is on by default. The app finds the layout and reads the text. For a third step that double-checks the text with a second reader, turn off **Settings → Quick read** before opening a scan. This takes longer and adds a **To check** list. Saved documents keep their original reading mode.
+
+On Windows, Scan Editor shows a tip before and during reading if the laptop is on battery, battery saver is on, or Power mode is below **Best performance**. **Power settings** opens the Windows controls. Reading continues while you make changes.
+
 1. Choose **Open a scan** and pick a PDF, PNG or JPG.
 2. The scan is on the left and the editable text is in the middle. Click any text to fix it. Every edit is tracked automatically.
-3. **To check** on the right lists words that the two built-in readers disagreed on. Compare each one with the scan and pick the right version. Important numbers, names and dates are still worth checking against the paper.
+3. If you used both readers, **To check** on the right lists words they disagreed on. Compare each one with the scan and pick the right version. Important numbers, names and dates are still worth checking against the paper.
 4. **Save as PDF** gives you a choice:
    - **Clean copy:** the corrected text.
    - **Marked-up copy:** shows what you changed, plus highlights and notes.

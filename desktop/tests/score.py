@@ -21,8 +21,11 @@ for folder in sorted((root / ".runs/desktop").glob("*/document.json")):
     readings = json.loads((folder.parent / "paddle.json").read_text())
     raw = readings[0][1]
     crop = name.startswith("invoice") and len(readings) == 2
-    checker = (folder.parent / "checker.txt").read_text()
-    print(name, "Paddle", score(truth, text), "GLM", score(truth, checker))
+    if doc.get("quick_read"):
+        print(name, "Paddle", score(truth, text))
+    else:
+        checker = (folder.parent / "checker.txt").read_text()
+        print(name, "Paddle", score(truth, text), "GLM", score(truth, checker))
     if crop:
         print("  whole page alone", score(truth, raw))
         cells = {tuple(u["cell"]): u["original"] for u in doc["units"] if u["cell"] is not None}

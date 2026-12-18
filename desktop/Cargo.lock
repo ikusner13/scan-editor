@@ -3008,7 +3008,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "scan-editor"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3019,6 +3019,7 @@ dependencies = [
  "html-escape",
  "image",
  "krilla",
+ "libloading",
  "ort",
  "regex",
  "rfd",
@@ -3033,6 +3034,7 @@ dependencies = [
  "ttf-parser",
  "ureq",
  "uuid",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

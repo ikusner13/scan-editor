@@ -123,7 +123,7 @@ pub fn setup(s: &mut State) {
     let mut progress = crate::setup::Setup::new(&s.root.join("demo"));
     progress.done = [progress.total[0], progress.total[1], 679000000, 0];
     progress.step = 2;
-    progress.file = "PaddleOCR-VL-1.8-GGUF-mmproj.gguf".into();
+    progress.file = "mmproj-PaddleOCR-VL-1.8-Q8_0.gguf".into();
     progress.started -= std::time::Duration::from_secs(45);
     s.started = Some(progress.started);
     s.setup_progress = progress;
@@ -134,6 +134,12 @@ pub fn busy(s: &mut State, title: &str) {
     s.status = title.into();
     s.job = crate::state::Job::Import("scan.pdf".into());
     s.started = Some(std::time::Instant::now() - std::time::Duration::from_secs(16));
+}
+#[cfg(debug_assertions)]
+pub fn quick_reading(s: &mut State) {
+    busy(s, "Reading your scan");
+    s.step = "Step 2 of 2 · Reading the text · page 2 of 3".into();
+    s.part = Some((9, 19))
 }
 pub fn error(s: &mut State, raw: &str) {
     s.fixture = true;

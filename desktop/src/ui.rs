@@ -157,7 +157,7 @@ pub fn error_message(job: &Job, error: &str) -> &'static str {
         "A reading tool is missing. Restore it from a backup, then try again. Details shows the missing file."
     } else {
         match job {
-            Job::Collection | Job::Tips => {
+            Job::Collection | Job::QuickRead | Job::Tips => {
                 "The setting couldn’t be saved. Check that this computer allows saving files and try again."
             }
             Job::Delete => {
@@ -204,6 +204,22 @@ fn problem(s: &State, error: &str) -> El {
         error,
     ))
 }
+fn power_hint(panel: El, s: &State) -> El {
+    let Some(hint) = s.power.hint() else {
+        return panel;
+    };
+    panel.child(
+        row()
+            .w_full()
+            .items_center()
+            .gap(10.)
+            .child(label(hint).wrap())
+            .child(el().grow(1.))
+            .child(button("power-settings", "Power settings", false, |_| {
+                crate::power::settings()
+            })),
+    )
+}
 fn working(s: &State) -> El {
     let elapsed = s.started.map_or(0, |t| t.elapsed().as_secs());
     let timer = label(format!(
@@ -231,6 +247,9 @@ fn working(s: &State) -> El {
             )
         } else {
             p = p.child(timer)
+        }
+        if matches!(s.job, Job::Import(_)) {
+            p = power_hint(p, s);
         }
         if matches!(s.job, Job::Import(_) | Job::Open(_)) {
             p = p
@@ -351,6 +370,8 @@ fn settings(s: &State) -> El {
         .child(label("Shows a one-line reminder about editing when you open a document.").wrap())
         .child(el().w_full().h(1.).fill(c(LINE)))
         .child(label("Reading and privacy").color(c(TEAL)))
+        .child(checkbox("quick-read","Quick read",!s.quick_read_off,State::toggle_quick_read))
+        .child(label("Skips the second reader’s double-check for faster reading. There’s no To check list.").wrap())
         .child(checkbox("collect","Save my corrections to improve reading later",!s.collection_off,State::toggle_collection))
         .child(label("Keeps a copy of the scan area and your corrected or confirmed text on this computer, never online. Unticking this stops new copies and keeps the ones already saved.").wrap());
     if s.correction_count == 0 {
@@ -412,7 +433,8 @@ fn home(s: &State) -> El {
                 .child(feedback_button())
                 .child(button("settings", "Settings", false, State::settings_view)),
         )
-        .child(label(s.status.clone()).wrap())
+        .child(label(s.status.clone()).wrap());
+    list = power_hint(list, s)
         .child(el().w_full().h(1.).fill(c(LINE)))
         .child(text("Recent documents").font(type_::TITLE).color(c(INK)));
     if s.recent.is_empty() {
@@ -812,6 +834,9 @@ fn sidebar(s: &State, width: f32) -> El {
         .iter()
         .enumerate()
     {
+        if j == 2 && s.doc.quick_read {
+            continue;
+        }
         tabs = tabs.child(button(&format!("tab-{j}"), *name, j == s.tab, move |s| {
             s.tab = j
         }))
