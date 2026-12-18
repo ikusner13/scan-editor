@@ -3,6 +3,8 @@ mod doc;
 mod engine;
 mod grid;
 mod import;
+mod layout;
+mod order;
 mod parse;
 mod pdf;
 #[cfg(any(test, debug_assertions))]

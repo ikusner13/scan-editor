@@ -98,6 +98,7 @@ fn install(root: &Path, platform: &str, progress: &dyn Fn(String)) -> Result<Pat
 
 #[derive(Clone)]
 pub struct Engines {
+    pub layout: PathBuf,
     servers: Vec<PathBuf>,
     models: Vec<PathBuf>,
 }
@@ -129,15 +130,27 @@ impl Engines {
         if !root.join("installed").exists() {
             fs::write(root.join("installed"), b"")?
         }
-        Ok(Self { servers, models })
+        let layout = root.join("layout-v4");
+        fs::create_dir_all(&layout)?;
+        for line in include_str!("../layout.tsv").lines() {
+            download(&layout, line, progress)?;
+        }
+        if !layout.join("installed").exists() {
+            fs::write(layout.join("installed"), b"")?
+        }
+        Ok(Self {
+            servers,
+            models,
+            layout,
+        })
     }
 
     pub fn read(
         &self,
         checker: bool,
-        pages: &[(DynamicImage, Option<DynamicImage>)],
+        pages: &[(crate::layout::Region, DynamicImage)],
         progress: &dyn Fn(String),
-    ) -> Result<Vec<(String, Option<String>)>> {
+    ) -> Result<Vec<String>> {
         let (model, proj, prompt, name) = if checker {
             (2, 3, "Text Recognition:", "GLM")
         } else {
@@ -151,14 +164,19 @@ impl Engines {
                 pages
                     .iter()
                     .enumerate()
-                    .map(|(i, (page, crop))| {
-                        progress(format!("{name}  •  Page {} of {}", i + 1, pages.len()));
-                        Ok((
-                            server.ask(page, prompt)?,
-                            crop.as_ref()
-                                .map(|im| server.ask(im, "Table Recognition:"))
-                                .transpose()?,
-                        ))
+                    .map(|(i, (region, image))| {
+                        progress(format!(
+                            "{name}  •  Region {} of {} ({})",
+                            i + 1,
+                            pages.len(),
+                            region.kind
+                        ));
+                        let instruction = match region.kind.as_str() {
+                            "table" => "Table Recognition:",
+                            "display_formula" | "inline_formula" => "Formula Recognition:",
+                            _ => prompt,
+                        };
+                        server.ask(image, instruction)
                     })
                     .collect()
             };
