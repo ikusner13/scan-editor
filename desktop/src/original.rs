@@ -180,6 +180,7 @@ struct Page {
     annots: Vec<Object>,
     digital: bool,
     occupied: Vec<[f32; 4]>,
+    margin_notes: Vec<(String, bool)>,
 }
 impl Page {
     fn new(pdf: &Document, id: ObjectId, w: f32, h: f32) -> Result<Self> {
@@ -216,6 +217,7 @@ impl Page {
             annots: vec![],
             digital: false,
             occupied: vec![],
+            margin_notes: vec![],
         })
     }
     fn point(&self, x: f32, y: f32) -> [f32; 2] {
@@ -347,30 +349,90 @@ fn touches(a: &std::ops::Range<usize>, b: &std::ops::Range<usize>) -> bool {
     a.start < b.end && b.start < a.end
 }
 
+fn cell_name(doc: &Doc, u: &Unit, row: usize, col: usize) -> String {
+    let cell = |r, c| {
+        doc.units
+            .iter()
+            .find(|v| v.page == u.page && v.bbox == u.bbox && v.cell == Some((r, c)))
+            .map(|v| v.original.trim())
+            .unwrap_or_default()
+    };
+    let id = cell(row, 0).split('*').next().unwrap_or_default().trim();
+    let name = if id.is_empty() {
+        format!("Row {}", row + 1)
+    } else {
+        id.to_owned()
+    };
+    // Merged group headings occupy the first column of their span. The
+    // following header row supplies the individual column names.
+    let mut titles = vec![];
+    let mut first_data = 1;
+    while first_data < row
+        && (cell(first_data, 0).is_empty() || cell(first_data - 1, col).is_empty())
+        && !cell(first_data, col).is_empty()
+        && cell(first_data, col).parse::<f64>().is_err()
+    {
+        first_data += 1;
+    }
+    for r in 0..first_data {
+        let mut title = cell(r, col);
+        if title.is_empty() && r + 1 < first_data {
+            title = (1..col)
+                .rev()
+                .map(|c| cell(r, c))
+                .find(|s| !s.is_empty())
+                .unwrap_or_default();
+        }
+        if !title.is_empty() && !titles.contains(&title) {
+            titles.push(title);
+        }
+    }
+    let header = if titles.is_empty() {
+        format!("column {}", col + 1)
+    } else {
+        titles.join(" ")
+    };
+    format!("{name} · {header}")
+}
+
 impl Page {
-    fn margin_rect(&mut self, font: &Font, text: &str) -> [f32; 4] {
-        // Same ten-point type as the FreeText default appearance, in scan pixels.
+    fn write_margin_notes(&mut self, pdf: &mut Document, font: &mut Font) -> Result<()> {
+        // Reserve space for the whole group before placing individual notes.
+        let mut notes = std::mem::take(&mut self.margin_notes).into_iter();
         let height = (10.0f32 * 200. / 72.).min(self.h);
-        let width = ((font.width(text) + 0.5) * height).min(self.w);
-        // Start at the page edges, alternating top and bottom for each row.
-        let mut rect = [0., 0., width, height];
-        for i in 0..(self.h / height).ceil() as usize {
-            let inset = (i / 2) as f32 * height;
-            rect[1] = if i % 2 == 0 {
-                inset
-            } else {
-                self.h - inset - height
-            };
-            if !self
-                .occupied
+        while !notes.as_slice().is_empty() {
+            let width = notes
+                .as_slice()
                 .iter()
-                .any(|&[x, y, _, h]| x < width && y < rect[1] + height && y + h > rect[1])
-            {
-                break;
+                .map(|(text, _)| ((font.width(text) + 0.5) * height).min(self.w))
+                .fold(0., f32::max);
+            let mut best = (0., 0);
+            for i in 0..(self.h / height).floor() as usize {
+                let top = i as f32 * height;
+                let bottom = self
+                    .occupied
+                    .iter()
+                    .filter(|[x, y, _, h]| *x < width && y + h > top)
+                    .map(|r| r[1])
+                    .fold(self.h, f32::min);
+                let count = ((bottom - top) / height).floor() as usize;
+                if count > best.1 {
+                    best = (top, count);
+                }
+                if count >= notes.len() {
+                    break;
+                }
+            }
+            let (mut y, count) = best;
+            for (text, change) in notes.by_ref().take(count.max(1)) {
+                let w = ((font.width(&text) + 0.5) * height).min(self.w);
+                let rect = [0., y, w, height];
+                self.annotate(pdf, font, rect, &text, change)?;
+                self.occupied.push(rect);
+                y += height;
             }
         }
-        self.occupied.push(rect);
-        rect
+        Ok(())
     }
 
     fn cell_label(&mut self, at: BoxPx) -> Option<[f32; 4]> {
@@ -440,24 +502,6 @@ impl Page {
         if words.is_empty() {
             return Ok(());
         }
-        let cell_name = |row: usize, col: usize| {
-            let title = |r, c| {
-                doc.units
-                    .iter()
-                    .find(|v| v.page == u.page && v.bbox == u.bbox && v.cell == Some((r, c)))
-                    .map(|v| v.original.trim())
-                    .filter(|s| !s.is_empty())
-                    .map(|s| format!(" ({s})"))
-                    .unwrap_or_default()
-            };
-            format!(
-                "Row {}{}, column {}{}",
-                row + 1,
-                title(row, 0),
-                col + 1,
-                title(0, col)
-            )
-        };
         let edits = u.edits();
         if !self.digital {
             // Include the corrected reading exactly once, even for a multiword fix.
@@ -541,10 +585,14 @@ impl Page {
             if let Some((row, col)) = u.cell
                 && (!exact || (!value.is_empty() && cell_label.is_none()))
             {
-                let text = format!("{} · “{old}” → “{value}”", cell_name(row, col));
-                let rect = self.margin_rect(font, &text);
-                self.annotate(pdf, font, rect, &text, true)?;
-                continue;
+                let text = format!("{} — “{old}” → “{value}”", cell_name(doc, u, row, col));
+                self.margin_notes.push((text, true));
+                if !exact {
+                    continue;
+                }
+                // A crowded row can force the replacement into the margin.
+                // Keep the strike at the known position in the table.
+                value.clear();
             }
             if !exact {
                 value = if insertion {
@@ -585,9 +633,8 @@ impl Page {
             if let Some((row, col)) = u.cell
                 && selected.iter().any(|w| !w.exact)
             {
-                let text = format!("{} · {} {}", cell_name(row, col), n.quote, n.body);
-                let rect = self.margin_rect(font, &text);
-                self.annotate(pdf, font, rect, &text, false)?;
+                let text = format!("{} · {} {}", cell_name(doc, u, row, col), n.quote, n.body);
+                self.margin_notes.push((text, false));
                 continue;
             }
             let mut rects: Vec<BoxPx> = vec![];
@@ -616,25 +663,28 @@ impl Page {
 pub fn export(doc: &Doc, dir: &Path, dest: &Path) -> Result<()> {
     let mut pdf = background(doc, dir)?;
     let mut updated = doc.clone();
-    let digital = crate::native_text::locate(&mut updated, dir)?;
+    let mut digital = crate::native_text::locate(&mut updated, dir)?;
     let doc = &updated;
     let mut font = Font::new(&mut pdf);
     for (i, id) in pdf.get_pages().into_values().enumerate() {
         let (w, h) = image::image_dimensions(dir.join(format!("{i}.png")))?;
         let mut page = Page::new(&pdf, id, w as f32, h as f32)?;
-        page.digital = layers::strip_ocr(&mut pdf, id)? || digital[i];
-        page.occupied = doc
-            .units
-            .iter()
-            .flat_map(|u| &u.words)
-            .filter(|w| w.page == i)
-            .map(|w| w.rect.map(|x| x as f32))
-            .collect();
+        page.digital = layers::strip_ocr(&mut pdf, id)? || digital[i].is_some();
+        // Estimated blank cells must not crowd a replacement off the page.
+        page.occupied = digital[i].take().unwrap_or_else(|| {
+            doc.units
+                .iter()
+                .flat_map(|u| &u.words)
+                .filter(|w| w.page == i)
+                .map(|w| w.rect.map(|x| x as f32))
+                .collect()
+        });
         for u in &doc.units {
             if u.figure.is_none() {
                 page.unit(&mut pdf, &mut font, doc, u, i)?;
             }
         }
+        page.write_margin_notes(&mut pdf, &mut font)?;
         page.finish(&mut pdf, &font)?;
     }
     font.embed(&mut pdf)?;
