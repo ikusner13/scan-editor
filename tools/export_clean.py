@@ -13,7 +13,7 @@ HARNESS = """
 fn export_benchmark_copy() -> anyhow::Result<()> {
     let dir = std::path::PathBuf::from(std::env::var_os("BENCH_DOCUMENT").unwrap());
     let dest = std::path::PathBuf::from(std::env::var_os("BENCH_PDF").unwrap());
-    pdf::export(&doc::Doc::load(&dir)?, &dir, &dest, false, false)
+    pdf::export(&doc::Doc::load(&dir)?, &dir, &dest, pdf::Copy::Clean)
 }
 """
 

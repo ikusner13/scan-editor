@@ -9,6 +9,7 @@ mod join;
 mod layout;
 mod numbers;
 mod order;
+mod original;
 mod parse;
 mod pdf;
 mod power;
@@ -170,7 +171,7 @@ fn main() {
             }),
             ("export-error", |s| {
                 sample::error(s, "Access denied");
-                s.job = crate::state::Job::Export(false)
+                s.job = crate::state::Job::Export(pdf::Copy::Original)
             }),
             ("start", |s| {
                 sample::busy(s, "Getting ready to read");
@@ -210,7 +211,7 @@ fn main() {
             }),
             ("saving", |s| {
                 sample::busy(s, "Saving your PDF");
-                s.job = crate::state::Job::Export(false)
+                s.job = crate::state::Job::Export(pdf::Copy::Original)
             }),
             ("opening", |s| {
                 sample::busy(s, "Opening your saved document")

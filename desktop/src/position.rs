@@ -344,7 +344,7 @@ fn measure()->anyhow::Result<()> {
     let root=Path::new("../.runs");
     let out=root.join("placed");
     std::fs::create_dir_all(&out)?;
-    for folder in ["desktop","extra-q8proj-docs"]{
+    for folder in ["desktop"]{
         for entry in std::fs::read_dir(root.join(folder))?{
             let dir=entry?.path();
             if !dir.join("document.json").exists(){continue}
@@ -355,7 +355,32 @@ fn measure()->anyhow::Result<()> {
                 doc.locate(i,im.width(),im.height(),im.as_raw());
                 println!("TIME {} {i} {:?}",doc.name,start.elapsed());
             }
-            std::fs::write(out.join(dir.file_name().unwrap()).with_extension("json"),serde_json::to_vec(&doc)?)?;
+            let base=out.join(dir.file_name().unwrap());
+            std::fs::write(base.with_extension("json"),serde_json::to_vec(&doc)?)?;
+            if std::env::var_os("SCAN_EDITOR_EXPORT_SAMPLES").is_none(){continue}
+            crate::original::export(&doc,&dir,&base.with_extension("before.pdf"))?;
+            for page in 0..doc.pages{
+                let mut targets=vec![];
+                for (i,u) in doc.units.iter().enumerate(){
+                    if u.furniture(){continue}
+                    if let Some(w)=u.words.iter().find(|w|w.page==page && w.exact && w.range.start>0 && w.range.len()>=4){targets.push((i,w.range.clone()));}
+                }
+                for (k,(i,r)) in targets.into_iter().take(4).enumerate(){
+                    let u=&mut doc.units[i];
+                    if k<2{
+                        let mut text=u.text.clone();
+                        text.replace_range(r.clone(),if k==0{"Revised"}else{"Verified"});
+                        doc.edit(i,text,false);
+                        if k==1{
+                            let e=doc.units[i].edits();
+                            doc.units[i].fixes=e.iter().map(|e|e.old.clone()).collect();
+                        }
+                    }else{
+                        u.notes.push(crate::doc::Note{quote:u.text[r.clone()].into(),range:r,body:if k==2{"Review this".into()}else{String::new()}});
+                    }
+                }
+            }
+            crate::original::export(&doc,&dir,&base.with_extension("pdf"))?;
         }
     }
     Ok(())

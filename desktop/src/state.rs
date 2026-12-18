@@ -27,7 +27,7 @@ pub enum Job {
     Delete,
     Archive,
     Tips,
-    Export(bool),
+    Export(pdf::Copy),
     Folder(PathBuf),
 }
 #[derive(Clone, Default)]
@@ -336,7 +336,7 @@ impl State {
             }
             Job::Delete => self.delete_corrections(),
             Job::Archive => self.export_corrections(),
-            Job::Export(red) => self.export(red),
+            Job::Export(kind) => self.export(kind),
             Job::Folder(path) => self.folder(path),
         }
     }
@@ -628,8 +628,8 @@ impl State {
         self.doc.record(i, "Removed note", n.quote, n.body);
         self.save()
     }
-    pub fn export(&mut self, red: bool) {
-        let name = if red { "redline.pdf" } else { "clean.pdf" };
+    pub fn export(&mut self, kind:pdf::Copy) {
+        let name=kind.name();
         let path = if self.fixture {
             self.dir.join(name)
         } else {
@@ -644,15 +644,14 @@ impl State {
         };
         let doc = self.doc.clone();
         let dir = self.dir.clone();
-        let attach = self.attach;
         self.options = false;
         if self.fixture {
-            pdf::export(&doc, &dir, &path, red, attach).unwrap();
+            pdf::export(&doc, &dir, &path, kind).unwrap();
             self.saved = Some(path);
             return;
         }
-        self.work(Job::Export(red), "Saving your PDF", move |_| {
-            pdf::export(&doc, &dir, &path, red, attach)?;
+        self.work(Job::Export(kind), "Saving your PDF", move |_| {
+            pdf::export(&doc, &dir, &path, kind)?;
             Ok(Update::Saved(path))
         });
     }

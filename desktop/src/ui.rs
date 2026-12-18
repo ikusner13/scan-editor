@@ -312,7 +312,8 @@ fn working(s: &State) -> El {
     screen(details(p, s, &state.file))
 }
 fn export_options(s: &State) -> El {
-    let choice = |key: &str, name: &str, about: &str, red: bool| {
+    use crate::pdf::Copy;
+    let choice = |key: &str, name: &str, about: &str, kind:Copy| {
         row()
             .w_full()
             .items_center()
@@ -331,31 +332,18 @@ fn export_options(s: &State) -> El {
                     )
                     .child(label(about.to_owned()).wrap()),
             )
-            .child(button(key, "Save", true, move |s| s.export(red)))
+            .child(button(key, "Save", kind==Copy::Original, move |s| s.export(kind)))
     };
-    screen(
-        panel("Save as PDF")
-            .child(label("Choose which copy you want.").wrap())
-            .child(choice(
-                "clean",
-                "Clean copy",
-                "The corrected text and figures only, ready to share.",
-                false,
-            ))
-            .child(choice(
-                "red-pdf",
-                "Marked-up copy",
-                "Shows what you changed, plus your highlights and notes.",
-                true,
-            ))
-            .child(checkbox(
-                "attach",
-                "Also add the original scanned pages at the end",
-                s.attach,
-                |s| s.attach = !s.attach,
-            ))
-            .child(row().child(button("back", "Cancel", false, |s| s.options = false))),
-    )
+    let mut panel=panel("Save as PDF")
+        .child(choice("original","Original scan with my changes",
+            "Keep the scanned pages. Changes appear in red. Reading fixes only correct the searchable text. Notes and highlights stay editable.", Copy::Original));
+    if s.doc.units.iter().any(|u| (!u.notes.is_empty() || u.edits().iter().any(|e|!e.fix)) && (u.words.is_empty() || u.words.iter().any(|w|!w.exact))) {
+        panel=panel.child(label("Some positions are approximate. A red outline and a label will show changes near those words.").wrap());
+    }
+    screen(panel.child(label("Make a new layout instead"))
+        .child(choice("clean","Retyped copy","Edited text and figures in your chosen order, without marks.",Copy::Clean))
+        .child(choice("red-pdf","Retyped copy with edit history","A new layout showing all edits, notes and a summary.",Copy::Marked))
+        .child(row().child(button("back","Cancel",false,|s|s.options=false))))
 }
 fn settings(s: &State) -> El {
     if s.confirm_delete {
@@ -373,7 +361,7 @@ fn settings(s: &State) -> El {
         .child(checkbox("quick-read","Quick read",!s.quick_read_off,State::toggle_quick_read))
         .child(label("Skips the second reader. To check can still flag possible decimal or digit errors in the scan.").wrap())
         .child(checkbox("collect","Save my corrections to improve reading later",!s.collection_off,State::toggle_collection))
-        .child(label("Keeps a copy of the scan area and your corrected or confirmed text on this computer, never online. Unticking this stops new copies and keeps the ones already saved.").wrap());
+        .child(label("Saves reading fixes and confirmed words with the scan area on this computer. Content changes are excluded.").wrap());
     if s.correction_count == 0 {
         p = p.child(label(if s.status == "Saved corrections deleted" {
             "Saved corrections deleted."
@@ -518,6 +506,7 @@ fn unit(s: &State, i: usize, width: f32) -> El {
             })
             .on_input_change(move |s: &mut State, _| s.edit(i))
             .on_focus_change(move |s: &mut State, focused, tx| {
+                if !focused {s.fixing=None;}
                 if focused {
                     s.active = Some(i);
                     reveal(s, i, tx)
@@ -670,10 +659,10 @@ fn scans(s: &State, width: f32) -> El {
             .pixels(&im.pixels);
         for (unit, filled) in marks {
             let Some(unit) = unit else { continue };
-            let Some(u) = s.doc.units.get(unit) else {
-                continue;
-            };
-            for (n, (p, [x, y, w, h])) in u.boxes().into_iter().enumerate() {
+            let Some(u) = s.doc.units.get(unit) else { continue };
+            let (a,b)=s.fields[unit].range();
+            let boxes=if filled {u.selection(a..b)}else{u.boxes()};
+            for (n, (p, [x, y, w, h])) in boxes.into_iter().enumerate() {
                 if p != i {
                     continue;
                 }
@@ -739,13 +728,18 @@ fn sidebar(s: &State, width: f32) -> El {
         }
         match s.tab {
             0 if u.original != u.text => {
-                count += 1;
-                list = list.child(entry().child(redline(u)).child(button(
-                    &format!("undo-{i}"),
-                    "Undo this change",
-                    false,
-                    move |s| s.undo(i),
-                )))
+                let mut details=entry().child(redline(u));
+                let edits=u.edits();
+                count+=edits.len();
+                for (j,e) in edits.iter().enumerate(){
+                    let old=e.old.clone();
+                    if edits.len()>1{
+                        details=details.child(label(format!("{} → {}",&u.original[old.clone()],&u.text[e.new.clone()])).wrap());
+                    }
+                    details=details.child(checkbox(&format!("kind-{i}-{j}"),"Reading fix",e.fix,move |s|s.classify(i,old.clone())))
+                        .child(label(if e.fix {"Searchable text only"}else{"Change · marked in red on the scan"}));
+                }
+                list=list.child(details.child(button(&format!("undo-{i}"),if edits.len()>1{"Undo edits in this block"}else{"Undo this edit"},false, move |s|s.undo(i))))
             }
             1 => {
                 for (j, n) in u.notes.iter().enumerate() {
@@ -778,7 +772,7 @@ fn sidebar(s: &State, width: f32) -> El {
                                 let mut corrected = s.doc.units[i].text.clone();
                                 corrected.replace_range(range.clone(), &value);
                                 s.fields[i] = rune::TextEdit::new(&corrected);
-                                s.edit(i);
+                                s.fix(i,range.clone());
                             },
                         ));
                     }
@@ -815,6 +809,7 @@ fn sidebar(s: &State, width: f32) -> El {
                                             .on_press(move |s: &mut State, tx: &mut Tx| {
                                                 s.red = false;
                                                 s.active = Some(i);
+                                                s.fixing=Some((i,range.clone()));
                                                 s.fields[i].set_selection(range.start, range.end);
                                                 tx.focus(format!("unit-{i}"), false);
                                                 tx.scroll_center(format!("unit-{i}"));
@@ -1010,7 +1005,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         row()
             .px(16.)
             .gap(12.)
-            .child(label("ORIGINAL SCAN").w(left))
+            .child(label(match s.hover.or(s.active).and_then(|i|s.doc.units.get(i)) {
+                Some(u) if u.boxes().is_empty()=>"SCAN · Position unavailable",
+                Some(u) if u.words.iter().any(|w|!w.exact)=>"SCAN · Approximate position",
+                _=>"ORIGINAL SCAN",
+            }).w(left))
             .child(
                 label(if s.red {
                     "PREVIEW OF CHANGES"

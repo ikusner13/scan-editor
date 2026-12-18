@@ -264,7 +264,16 @@ fn runs(u: &Unit, red: bool, note_base: Option<usize>) -> Runs {
     }
     result
 }
-pub fn export(doc: &Doc, dir: &Path, dest: &Path, red: bool, attach: bool) -> Result<()> {
+#[derive(Clone,Copy,PartialEq)]
+pub enum Copy { Original, Clean, Marked }
+impl Copy {
+    pub fn name(self)->&'static str {
+        match self {Self::Original=>"scan.pdf",Self::Clean=>"clean.pdf",Self::Marked=>"redline.pdf"}
+    }
+}
+pub fn export(doc:&Doc,dir:&Path,dest:&Path,kind:Copy)->Result<()> {
+    if kind==Copy::Original {return crate::original::export(doc,dir,dest)}
+    let red=kind==Copy::Marked;
     let bytes = rune_text_fonts::fonts::default_fonts::native_inter_bytes(0);
     let font = Font::new(bytes.to_vec().into(), 0).unwrap();
     let mut pdf = Document::new();
@@ -368,19 +377,6 @@ pub fn export(doc: &Doc, dir: &Path, dest: &Path, red: bool, attach: bool) -> Re
         }
     }
     layout.page(&mut pdf, &font);
-    if attach {
-        for i in 0..doc.pages {
-            let path = dir.join(format!("{i}.png"));
-            let (w, h) = image::image_dimensions(&path)?;
-            let scale = (WIDTH / w as f32).min(HEIGHT / h as f32);
-            let img = Image::from_png(fs::read(path)?.into(), true).map_err(|e| anyhow!(e))?;
-            let mut p = pdf.start_page_with(PageSettings::from_wh(WIDTH, HEIGHT).unwrap());
-            p.surface().draw_image(
-                img,
-                Size::from_wh(w as f32 * scale, h as f32 * scale).unwrap(),
-            );
-        }
-    }
     fs::write(dest, pdf.finish().map_err(|e| anyhow!("{e:?}"))?)?;
     Ok(())
 }
@@ -409,7 +405,7 @@ fn figure_moves_with_its_image_in_both_exports() -> Result<()> {
         for delta in [None, Some(-1)] {
             d.move_block(1, delta);
             let path = dir.path().join("out.pdf");
-            export(&d, dir.path(), &path, red, false)?;
+            export(&d, dir.path(), &path, if red {Copy::Marked} else {Copy::Clean})?;
             let page = crate::import::images(&path)?.remove(0).to_rgb8();
             top.push(
                 (0..page.height())

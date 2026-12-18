@@ -66,7 +66,10 @@ fn workflow() {
     click(&mut rt, "tab-2");
     click(&mut rt, "use-28-0");
     assert_eq!(rt.state.doc.units[28].text, "65.00");
+    assert_eq!(rt.state.doc.units[28].fixes, [0..5]);
     click(&mut rt, "tab-0");
+    click(&mut rt, "kind-28-0");
+    assert!(rt.state.doc.units[28].fixes.is_empty());
     click(&mut rt, "undo-28");
     click(&mut rt, "unit-28");
     rt.state.fields[28].set_selection(0, 5);
@@ -100,11 +103,13 @@ fn workflow() {
     click(&mut rt, "clean");
     click(&mut rt, "done");
     click(&mut rt, "export");
-    click(&mut rt, "attach");
+    click(&mut rt, "original");
+    click(&mut rt, "done");
+    click(&mut rt, "export");
     click(&mut rt, "red-pdf");
     click(&mut rt, "done");
     let dir = rt.state.dir.clone();
-    for (kind, pages) in [("clean", 1), ("redline", 2)] {
+    for (kind, pages) in [("scan",1),("clean", 1), ("redline", 1)] {
         let file = dir.join(format!("{kind}.pdf"));
         assert_eq!(crate::import::images(&file).unwrap().len(), pages);
     }
