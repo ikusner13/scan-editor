@@ -57,3 +57,19 @@ On Apple silicon with llama.cpp b13435, the straightened crop restored the remai
 | Letter | 0.22% | 99.33% | 93.75% | 0.11% | 99.33% | 93.75% |
 
 Both engines mistook permit 04471 for 04491, so the comparison missed it. The letter's 38 feet came back as 14 and 18, so it was flagged even though both readings were wrong.
+
+## Saved corrections
+
+**Settings → Save my corrections to improve reading later** is on by default. It saves examples locally when an edit enters History or you choose **It's right**. No training runs in the app. No corrections are uploaded. Turning the switch off stops new examples and updates. **Delete saved corrections** asks before removing the entire local collection. It leaves documents, their original recognition data, history and previously exported ZIP files alone. The collection and ZIP are unencrypted and can contain sensitive text or entire pages.
+
+New documents store the source geometry, input pixel hash, prompt, model revision and raw main reading with the transcript. Documents from older builds without these details can still be edited but cannot supply examples. The app reconstructs the region from the original page, including the same straightening or grid extraction, and checks the pixel hash before writing a PNG. It refuses to pair a mismatched crop. When a reader needed a full page for context, the example also contains that page.
+
+The collection is under the local Scan Editor data folder in `training/` (on Windows, `%LOCALAPPDATA%\Scan Editor\training`). Each document and region has a PNG and a single-record UTF-8 JSONL file named with the document ID and region index. Editing again replaces the record. Restoring the original text removes the pair when no edits remain in that region. A confirmation creates a record even without edits. Review unconfirmed portions of a region before training, since a confirmation may cover just one flagged word.
+
+Each record includes these fields.
+
+- `images` lists the relative PNG name. `messages` contains the user prompt and assistant target as role/content pairs.
+- `region_type`, `prompt`, `original`, `target` and `confirmed` describe the input and result. The original is the raw model response. The target is the current transcription. A table target is the complete OTSL region, including empty and merged cell markers. A continued table gets its header back in each source crop. Joined text uses the page break to separate the two targets.
+- `engine`, `model` and `model_revision` identify the pinned runtime and reader. `document_id`, `unit_id`, `region_id`, `page` and `time` identify the source and triggering edit. Indices start at zero. Time is RFC 3339.
+
+**Export corrections…** creates a ZIP containing the PNGs and a combined `train.jsonl`. Extract it and run from that directory, or resolve each relative path in `images` against the extraction directory. The installed mlx-vlm trainer's `trainer/datasets/next_token.py` reads `images` and `messages` directly. No column conversion is required. Model and processor selection, filtering and any train/validation split are separate training decisions. Keep all regions of a document in the same split.

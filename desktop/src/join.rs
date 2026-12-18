@@ -20,6 +20,8 @@ pub fn append(body: &mut Vec<Unit>, mut block: Vec<Unit>) {
                     page: first.page,
                     bbox: first.bbox.unwrap(),
                     offset: row + 1,
+                    original_offset: row + 1,
+                    source: first.source,
                 };
                 body[start].joins.push(split);
                 block.drain(..count);
@@ -41,6 +43,8 @@ pub fn append(body: &mut Vec<Unit>, mut block: Vec<Unit>) {
                 page: first.page,
                 bbox: first.bbox.unwrap(),
                 offset,
+                original_offset: offset,
+                source: first.source,
             });
             last.text.push(' ');
             last.text.push_str(&first.text);

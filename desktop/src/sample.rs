@@ -62,6 +62,11 @@ fn workflow() {
     };
     click(&mut rt, "recent-0");
     assert_eq!(rt.state.doc.units[28].text, "63.00");
+    click(&mut rt, "tab-2");
+    click(&mut rt, "use-28-0");
+    assert_eq!(rt.state.doc.units[28].text, "65.00");
+    click(&mut rt, "tab-0");
+    click(&mut rt, "undo-28");
     click(&mut rt, "unit-28");
     rt.state.fields[28].set_selection(0, 5);
     rt.key(KeyEvent::from(Key::Text("65.00".into())));

@@ -108,6 +108,18 @@ fn problem(s: &State, error: &str) -> El {
         "A reading tool is missing. Restore it from a backup, then try again. Details shows the missing file."
     } else {
         match s.job {
+            Job::Collection | Job::Tips => {
+                "The setting couldn’t be saved. Check that this computer allows saving files and try again."
+            }
+            Job::Delete => {
+                "Some saved corrections couldn’t be deleted. Close any open copies and try again."
+            }
+            Job::Archive => {
+                "The ZIP file couldn’t be saved. Check that you have saved corrections and choose a writable folder."
+            }
+            Job::Correction(_, _) => {
+                "Your document is saved. The extra copy for improving reading couldn’t be saved. Check that the original scan is available, then try again."
+            }
             Job::Setup => {
                 "Setup couldn’t finish. Check your internet connection and make sure you can save files on this computer."
             }
@@ -212,31 +224,59 @@ fn working(s: &State) -> El {
 fn export_options(s: &State) -> El {
     screen(panel("Save as PDF")
     .child(label("A clean copy contains the corrected text and figures only. A marked-up copy also shows what you changed, your highlights and notes.").wrap())
-    .child(row().child(button("attach",if s.attach{"✓ Attach original scan"}else{"Attach original scan"},s.attach,|s|s.attach=!s.attach)))
+    .child(row().child(button("attach",if s.attach{"✓ Attach original scan"}else{"Attach original scan"},s.attach,|s|s.attach = !s.attach)))
     .child(label("This adds the original pages at the end of the PDF.").wrap())
     .child(row().gap(10.).child(button("clean","Clean copy",true,|s|s.export(false))).child(button("red-pdf","Marked-up copy",true,|s|s.export(true))).child(button("back","Cancel",false,|s|s.options=false))))
 }
 fn settings(s: &State) -> El {
-    screen(
-        panel("Settings")
-            .child(label("Editing").color(c(TEAL)))
-            .child(row().child(button(
-                "show-hint",
-                if s.hide_hint {
-                    "Show editing tips"
-                } else {
-                    "Hide editing tips"
-                },
-                false,
-                State::toggle_hint,
+    if s.confirm_delete {
+        return screen(panel("Delete all saved corrections?")
+            .child(label("This permanently removes the saved scan images and corrections used for improving reading. Your documents, edit history and any copies you exported stay where they are.").wrap())
+            .child(row().gap(12.).child(button("keep","Keep corrections",true,|s|s.confirm_delete=false))
+            .child(button("confirm-delete","Delete saved corrections",false,State::delete_corrections))));
+    }
+    let mut p=panel("Settings")
+        .child(label("Editing").color(c(TEAL)))
+        .child(row().child(button("show-hint",if s.hide_hint{"Show editing tips"}else{"Hide editing tips"},false,State::toggle_hint)))
+        .child(label("Show a short reminder about editing when you open a document.").wrap())
+        .child(el().w_full().h(1.).fill(c(LINE)))
+        .child(label("Reading and privacy").color(c(TEAL)))
+        .child(row().items_center().gap(12.)
+            .child(button("collect",if s.collection_off{"Off"}else{"On"},!s.collection_off,State::toggle_collection))
+            .child(text("Save my corrections to improve reading later").font(TextStyle::new(16.,600.)).color(c(INK))))
+        .child(label("Save a copy of the scan area and your corrected or confirmed text on this computer. Turning this off stops new copies and keeps existing ones.").wrap());
+    if s.correction_count == 0 {
+        p = p.child(label(if s.status == "Saved corrections deleted" {
+            "Saved corrections deleted."
+        } else {
+            "No saved corrections yet."
+        }))
+    } else {
+        p = p
+            .child(label(format!(
+                "Saved corrections on this computer   ·   {}",
+                s.correction_count
             )))
             .child(
-                label("Choose whether to show a short reminder when you open a document.").wrap(),
+                row()
+                    .gap(10.)
+                    .child(button(
+                        "zip",
+                        "Export corrections…",
+                        false,
+                        State::export_corrections,
+                    ))
+                    .child(button("delete", "Delete saved corrections", false, |s| {
+                        s.confirm_delete = true
+                    })),
             )
-            .child(row().child(button("done", "Done", true, |s| s.settings = false))),
-    )
+            .child(
+                label("The ZIP file includes parts of your scans. Save it somewhere private.")
+                    .wrap(),
+            )
+    }
+    screen(p.child(row().child(button("done", "Done", true, |s| s.settings = false))))
 }
-
 fn home(s: &State) -> El {
     let mut list = col()
         .w(600.)
@@ -261,7 +301,7 @@ fn home(s: &State) -> El {
                 .items_center()
                 .child(label("PNG, JPG or PDF"))
                 .child(el().grow(1.))
-                .child(button("settings", "Settings", false, |s| s.settings = true)),
+                .child(button("settings", "Settings", false, State::settings_view)),
         )
         .child(label(s.status.clone()).wrap())
         .child(el().w_full().h(1.).fill(c(LINE)))
@@ -715,7 +755,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             s.move_active(1)
         }))
         .child(el().grow(1.))
-        .child(button("settings", "Settings", false, |s| s.settings = true))
+        .child(button("settings", "Settings", false, State::settings_view))
         .child(button("export", "Save as PDF", true, |s| s.options = true));
     let side = 360.;
     let avail = w - side - 56.;

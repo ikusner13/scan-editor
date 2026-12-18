@@ -76,7 +76,7 @@ fn install(root: &Path, line: &str, archive: &Path) -> Result<PathBuf> {
         return Ok(exe);
     }
 
-    let file = fs::File::open(&archive)?;
+    let file = fs::File::open(archive)?;
     let tmp = tempfile::tempdir_in(root)?;
     if cfg!(windows) {
         zip::ZipArchive::new(file)?.extract(tmp.path())?
@@ -97,6 +97,14 @@ pub struct Engines {
     pub cancel: Arc<AtomicBool>,
     servers: Vec<PathBuf>,
     models: Vec<PathBuf>,
+}
+pub fn instruction(kind: &str, checker: bool) -> &'static str {
+    match kind {
+        "table" => "Table Recognition:",
+        "display_formula" | "inline_formula" => "Formula Recognition:",
+        _ if checker => "Text Recognition:",
+        _ => "OCR:",
+    }
 }
 impl Engines {
     pub fn setup(root: &Path, progress: &dyn Fn(Setup)) -> Result<Self> {
@@ -163,15 +171,10 @@ impl Engines {
         pages: &[(crate::layout::Region, DynamicImage)],
         progress: &dyn Fn(String),
     ) -> Result<Vec<String>> {
-        let (model, proj, prompt, name) = if checker {
-            (
-                2,
-                3,
-                "Text Recognition:",
-                "Double-checking with a second reader",
-            )
+        let (model, proj, name) = if checker {
+            (2, 3, "Double-checking with a second reader")
         } else {
-            (1, 0, "OCR:", "Reading text")
+            (1, 0, "Reading text")
         };
         let mut errors = vec![];
         for path in &self.servers {
@@ -199,11 +202,7 @@ impl Engines {
                             i + 1,
                             pages.len()
                         ));
-                        let instruction = match region.kind.as_str() {
-                            "table" => "Table Recognition:",
-                            "display_formula" | "inline_formula" => "Formula Recognition:",
-                            _ => prompt,
-                        };
+                        let instruction = instruction(&region.kind, checker);
                         let short = checker && region.kind != "page" && region.kind != "table";
                         match server.ask(image, instruction, short) {
                             Ok(answer) => Ok(answer),

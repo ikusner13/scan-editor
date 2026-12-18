@@ -12,6 +12,7 @@ mod pdf;
 mod sample;
 mod setup;
 mod state;
+mod training;
 mod ui;
 use state::State;
 fn main() {
@@ -91,6 +92,43 @@ fn main() {
             ("saved", |s| {
                 sample::editor(s);
                 s.saved = Some(s.dir.join("clean.pdf"))
+            }),
+            ("collection-off", |s| {
+                sample::sample(s);
+                s.settings = true;
+                s.collection_off = true
+            }),
+            ("corrections", |s| {
+                sample::sample(s);
+                s.settings = true;
+                s.correction_count = 12
+            }),
+            ("delete", |s| {
+                sample::sample(s);
+                s.settings = true;
+                s.confirm_delete = true
+            }),
+            ("deleted", |s| {
+                sample::sample(s);
+                s.settings = true;
+                s.status = "Saved corrections deleted".into()
+            }),
+            ("correction-error", |s| {
+                sample::error(s, "The source pixels changed");
+                s.job = state::Job::Correction(0, None)
+            }),
+            ("opening-page", |s| sample::busy(s, "Opening page 2 of 3…")),
+            ("zip-error", |s| {
+                sample::error(s, "Access denied");
+                s.job = state::Job::Archive
+            }),
+            ("zip-saving", |s| {
+                sample::busy(s, "Saving your corrections");
+                s.job = state::Job::Archive
+            }),
+            ("zip-saved", |s| {
+                sample::sample(s);
+                s.saved = Some(s.root.join("corrections.zip"))
             }),
             ("settings", |s| {
                 sample::sample(s);
