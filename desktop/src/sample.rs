@@ -1,8 +1,4 @@
-use crate::{
-    State,
-    doc::{Doc, doubts},
-    grid, parse,
-};
+use crate::{State, doc::Doc};
 use std::{fs, path::PathBuf};
 pub fn sample(s: &mut State) {
     s.fixture = true;
@@ -11,19 +7,9 @@ pub fn sample(s: &mut State) {
     fs::create_dir_all(&dir).unwrap();
     let image = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../samples/invoice_awful.png");
     fs::copy(&image, dir.join("0.png")).unwrap();
-    let raw: serde_json::Value =
-        serde_json::from_str(include_str!("../tests/invoice.json")).unwrap();
-    let bbox = grid::detect(&image::open(image).unwrap().to_luma8());
-    let mut units = parse::parse(raw[0].as_str().unwrap(), raw[1].as_str(), bbox, 0);
-    doubts(&mut units, raw[4].as_str().unwrap());
-    Doc {
-        name: "Invoice · March 18, 2026".into(),
-        units,
-        pages: 1,
-        ..Default::default()
-    }
-    .save(&dir)
-    .unwrap();
+    let mut doc: Doc = serde_json::from_str(include_str!("../tests/invoice.json")).unwrap();
+    doc.name = "Invoice · March 18, 2026".into();
+    doc.save(&dir).unwrap();
     s.home();
 }
 pub fn editor(s: &mut State) {

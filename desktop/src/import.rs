@@ -74,11 +74,31 @@ pub fn assemble(
         pages: crops.last().unwrap().0.page + 1,
         ..Default::default()
     };
-    for (((region, _), a), b) in crops.iter().zip(primary).zip(checks) {
-        let mut units = parse::parse(a, None, Some(region.bbox()), region.page);
-        doubts(&mut units, b);
-        doc.units.extend(units);
+    let mut furniture = vec![];
+    for (i, (((region, image), a), b)) in crops.iter().zip(primary).zip(checks).enumerate() {
+        let read = |s: &str| parse::region(s, &region.kind, region.page, region.bbox());
+        let mut units = read(a);
+        let other = read(b);
+        doubts(
+            &mut units,
+            &other
+                .iter()
+                .map(|u| u.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+        if region.figure() {
+            let name = format!("figure-{i}.png");
+            image.save(dir.join(&name))?;
+            units[0].figure = Some(name);
+        }
+        if units[0].furniture() {
+            furniture.extend(units)
+        } else {
+            crate::join::append(&mut doc.units, units)
+        }
     }
+    doc.units.extend(furniture);
     doc.save(dir)?;
     Ok(doc)
 }

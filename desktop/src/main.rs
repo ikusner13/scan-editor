@@ -3,6 +3,7 @@ mod doc;
 mod engine;
 mod grid;
 mod import;
+mod join;
 mod layout;
 mod order;
 mod parse;

@@ -1,0 +1,55 @@
+use crate::doc::{Join, Unit};
+
+pub fn append(body: &mut Vec<Unit>, mut block: Vec<Unit>) {
+    if let (Some(last), Some(first)) = (body.last(), block.first())
+        && first.page > last.page
+    {
+        if let Some((row, _)) = last.cell
+            && first.cell == Some((0, 0))
+        {
+            let start = body.iter().rposition(|u| u.cell == Some((0, 0))).unwrap();
+            let header = |u: &&Unit| u.cell.is_some_and(|(r, _)| r == 0);
+            let count = block.iter().take_while(header).count();
+            if body[start..]
+                .iter()
+                .take_while(header)
+                .map(|u| u.text.trim())
+                .eq(block[..count].iter().map(|u| u.text.trim()))
+            {
+                let split = Join {
+                    page: first.page,
+                    bbox: first.bbox.unwrap(),
+                    offset: row + 1,
+                };
+                body[start].joins.push(split);
+                block.drain(..count);
+                for u in &mut block {
+                    if let Some((r, _)) = &mut u.cell {
+                        *r += row
+                    }
+                }
+            }
+        } else if last.kind == "text"
+            && first.kind == "text"
+            && !last.text.ends_with(['.', '!', '?', ':'])
+            && first.text.starts_with(char::is_lowercase)
+        {
+            let first = block.remove(0);
+            let last = body.last_mut().unwrap();
+            let offset = last.text.len() + 1;
+            last.joins.push(Join {
+                page: first.page,
+                bbox: first.bbox.unwrap(),
+                offset,
+            });
+            last.text.push(' ');
+            last.text.push_str(&first.text);
+            last.original = last.text.clone();
+            for mut flag in first.flags {
+                flag.range = flag.range.start + offset..flag.range.end + offset;
+                last.flags.push(flag)
+            }
+        }
+    }
+    body.extend(block)
+}
