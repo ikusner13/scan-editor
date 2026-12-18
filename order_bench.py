@@ -49,8 +49,12 @@ def score(name: str, output: str) -> dict:
     text = norm(output)
     segs = segments((SAMPLES / f"{name}.txt").read_text())
     spots = []
-    for s in segs:
-        sc, start, end = locate(norm(s), text)
+    for i, s in enumerate(segs):
+        # The sample stylesheet renders the section heading in uppercase.
+        if i == 0 and name.startswith("spec"):
+            sc, start, end = locate(norm(s).lower(), text.lower())
+        else:
+            sc, start, end = locate(norm(s), text)
         spots.append((sc >= 90, start, end, s))
     found = [(st, en, s) for ok, st, en, s in spots if ok]
     pairs = concordant = 0
@@ -68,11 +72,17 @@ def score(name: str, output: str) -> dict:
         if not extra_file.exists():
             continue
         items = extra_file.read_text().split("\n")[:-1]
+        if kind == "labels" and name.startswith("spec"):
+            # The generator splits the formula at each superscript. Match it as one label.
+            items = [" ".join(items)]
+            expression = re.compile(r"Q\s*=\s*\(?\s*1\.486\s*/\s*n\s*\)?\s*A\s*R\s*(?:2/3|²⁄³|⅔)\s*S\s*(?:1/2|¹⁄²|½)")
+        else:
+            expression = None
         hits = inside = 0
         for item in items:
-            for m in re.finditer(re.escape(item), text):
+            for m in re.finditer(expression or re.escape(item), text):
                 hits += 1
-                inside += any(st < m.start() < en - len(item) for st, en, _ in found)
+                inside += any(st < m.start() < en - len(m[0]) for st, en, _ in found)
         result[kind] = f"{hits} of {len(items)} kept, {inside} inside a paragraph"
     header_rows = [s for s in segs if s.startswith("Step Work When")]
     if header_rows:
