@@ -8,10 +8,28 @@ use rune::{Pixels, TextEdit, Tx, Waker};
 use std::{fs, ops::Range, path::PathBuf, sync::mpsc};
 use uuid::Uuid;
 
+use crate::setup::Setup;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+type Loaded = (Doc, Vec<Scan>, std::collections::HashMap<usize, Scan>);
+#[derive(Clone, Default)]
+pub enum Job {
+    #[default]
+    Setup,
+    Import(PathBuf),
+    Open(PathBuf),
+    Save,
+    Export(bool),
+    Folder(PathBuf),
+}
 enum Update {
+    Download(Setup),
+    Saved(PathBuf),
     Status(String),
     Ready(Engines),
-    Open(PathBuf),
+    Open(PathBuf, Loaded),
     Error(String),
 }
 pub struct Scan {
@@ -37,6 +55,17 @@ pub struct State {
     pub note: TextEdit,
     pub status: String,
     pub busy: bool,
+    pub details: bool,
+    pub job: Job,
+    pub problem: Option<String>,
+    pub setup_progress: Setup,
+    pub started: Option<std::time::Instant>,
+    pub hint: bool,
+    pub hide_hint: bool,
+    pub options: bool,
+    pub settings: bool,
+    pub saved: Option<PathBuf>,
+    cancel: Arc<AtomicBool>,
     pub fixture: bool,
     engines: Option<Engines>,
     wake: Option<Waker>,
@@ -50,8 +79,18 @@ impl State {
                 .join("Scan Editor"),
             ..Default::default()
         };
+        s.hide_hint = s.root.join("hide-tips").exists();
         s.home();
         s
+    }
+    pub fn toggle_hint(&mut self) {
+        self.hide_hint = !self.hide_hint;
+        let file = self.root.join("hide-tips");
+        if self.hide_hint {
+            let _ = fs::write(file, b"");
+        } else {
+            let _ = fs::remove_file(file);
+        }
     }
     pub fn setup(&mut self, wake: Waker) {
         self.wake = Some(wake);
@@ -61,45 +100,107 @@ impl State {
     }
     pub fn prepare(&mut self) {
         let root = self.root.join("engines");
-        self.work(move |progress| Ok(Update::Ready(Engines::setup(&root, progress)?)));
+        self.setup_progress = Setup::new(&root);
+        self.work(Job::Setup, "Checking your reading tools", move |send| {
+            Ok(Update::Ready(Engines::setup(&root, &|p| {
+                send(Update::Download(p))
+            })?))
+        });
     }
-    fn work(&mut self, job: impl FnOnce(&dyn Fn(String)) -> Result<Update> + Send + 'static) {
+    fn work(
+        &mut self,
+        job: Job,
+        status: &str,
+        run: impl FnOnce(&dyn Fn(Update)) -> Result<Update> + Send + 'static,
+    ) {
+        self.job = job;
+        self.problem = None;
+        self.details = false;
+        self.status = status.into();
+        self.started = Some(std::time::Instant::now());
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         self.busy = true;
         let wake = self.wake.clone().unwrap();
+        let tick = wake.clone();
+        let ticking = Arc::new(AtomicBool::new(true));
+        let live = ticking.clone();
+        std::thread::spawn(move || {
+            while live.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                tick();
+            }
+        });
         std::thread::spawn(move || {
             let send = |msg| {
                 let _ = tx.send(msg);
                 wake();
             };
-            send(
-                job(&|msg| send(Update::Status(msg)))
-                    .unwrap_or_else(|e| Update::Error(format!("{e:#}"))),
-            );
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&send)))
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("Background task stopped")));
+            ticking.store(false, Ordering::Relaxed);
+            send(result.unwrap_or_else(|e| Update::Error(format!("{e:#}"))));
         });
     }
     pub fn poll(&mut self, _: f64, _: &mut Tx) -> bool {
-        let mut changed = false;
+        let mut changed = self.busy;
         while let Some(msg) = self.rx.as_ref().and_then(|r| r.try_recv().ok()) {
             changed = true;
-            self.busy = matches!(msg, Update::Status(_));
+            self.busy = matches!(msg, Update::Status(_) | Update::Download(_));
             match msg {
-                Update::Status(s) | Update::Error(s) => self.status = s,
+                Update::Download(p) => self.setup_progress = p,
+                Update::Status(s) => self.status = s,
+                Update::Error(e) => self.problem = Some(e),
                 Update::Ready(e) => {
                     self.engines = Some(e);
-                    self.status = "Ready · All processing stays on this computer".into()
+                    self.status =
+                        "Ready to read offline. Your documents stay on this computer.".into()
                 }
-                Update::Open(path) => self.open(path),
+                Update::Open(path, loaded) => self.show(path, loaded),
+                Update::Saved(path) => self.saved = Some(path),
             }
         }
         changed
+    }
+    pub fn cancel(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.rx = None;
+        self.busy = false;
+        self.problem = None;
+        self.status = "Stopped. Choose a scan when you’re ready.".into()
+    }
+    pub fn retry(&mut self) {
+        self.problem = None;
+        match self.job.clone() {
+            Job::Setup => self.prepare(),
+            Job::Import(path) => self.read(path),
+            Job::Open(path) => self.open(path),
+            Job::Save => self.save(),
+            Job::Export(red) => self.export(red),
+            Job::Folder(path) => self.folder(path),
+        }
+    }
+    pub fn folder(&mut self, path: PathBuf) {
+        let command = if cfg!(windows) {
+            "explorer"
+        } else if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        if let Err(e) = std::process::Command::new(command)
+            .arg(path.parent().unwrap())
+            .spawn()
+        {
+            self.job = Job::Folder(path);
+            self.problem = Some(e.to_string())
+        }
     }
     pub fn choose(&mut self) {
         if self.busy {
             return;
         }
-        let Some(engines) = self.engines.clone() else {
+        let Some(_) = self.engines else {
             self.prepare();
             return;
         };
@@ -109,14 +210,39 @@ impl State {
         else {
             return;
         };
+        self.read(path)
+    }
+    fn read(&mut self, path: PathBuf) {
+        let mut engines = self.engines.clone().unwrap();
+        self.cancel = Default::default();
+        engines.cancel = self.cancel.clone();
         let dir = self.root.join("documents").join(Uuid::new_v4().to_string());
-        self.status = "Preparing pages…".into();
-        self.work(move |progress| {
-            import::import(&path, &dir, &engines, progress)?;
-            Ok(Update::Open(dir))
-        });
+        self.work(
+            Job::Import(path.clone()),
+            "Getting ready to read",
+            move |send| {
+                let result = import::import(&path, &dir, &engines, &|p| send(Update::Status(p)));
+                if result.is_err() || engines.cancel.load(Ordering::Relaxed) {
+                    let _ = fs::remove_dir_all(&dir);
+                    result?;
+                    anyhow::bail!("Cancelled")
+                }
+                send(Update::Status("Opening your editable document".into()));
+                let loaded = Self::load(&dir)?;
+                if engines.cancel.load(Ordering::Relaxed) {
+                    let _ = fs::remove_dir_all(&dir);
+                    anyhow::bail!("Cancelled")
+                }
+                Ok(Update::Open(dir, loaded))
+            },
+        )
     }
     pub fn home(&mut self) {
+        self.options = false;
+        self.settings = false;
+        self.saved = None;
+        self.problem = None;
+        self.status = "Your work stays on this computer.".into();
         self.scans.clear();
         self.figures.clear();
         self.fields.clear();
@@ -142,61 +268,76 @@ impl State {
         self.recent = recent.into_iter().map(|(_, p, n)| (p, n)).collect();
     }
     pub fn open(&mut self, path: PathBuf) {
-        let load = || -> Result<_> {
-            let doc = Doc::load(&path)?;
-            let mut scans = vec![];
-            for i in 0..doc.pages {
-                let im = image::open(path.join(format!("{i}.png")))?.to_rgba8();
+        self.cancel = Default::default();
+        if self.fixture {
+            self.show(path.clone(), Self::load(&path).unwrap());
+            return;
+        }
+        self.work(
+            Job::Open(path.clone()),
+            "Opening your saved document",
+            move |_| {
+                let loaded = Self::load(&path)?;
+                Ok(Update::Open(path, loaded))
+            },
+        )
+    }
+    fn load(path: &std::path::Path) -> Result<Loaded> {
+        let doc = Doc::load(&path)?;
+        let mut scans = vec![];
+        for i in 0..doc.pages {
+            let im = image::open(path.join(format!("{i}.png")))?.to_rgba8();
+            let (w, h) = im.dimensions();
+            let pixels = Pixels::new();
+            pixels.set(w, h, im.into_raw());
+            scans.push(Scan {
+                pixels,
+                w: w as f32,
+                h: h as f32,
+            });
+        }
+        let mut figures = std::collections::HashMap::new();
+        for (i, u) in doc.units.iter().enumerate() {
+            if let Some(file) = &u.figure {
+                let im = image::open(path.join(file))?.into_rgba8();
                 let (w, h) = im.dimensions();
                 let pixels = Pixels::new();
                 pixels.set(w, h, im.into_raw());
-                scans.push(Scan {
-                    pixels,
-                    w: w as f32,
-                    h: h as f32,
-                });
+                figures.insert(
+                    i,
+                    Scan {
+                        pixels,
+                        w: w as f32,
+                        h: h as f32,
+                    },
+                );
             }
-            let mut figures = std::collections::HashMap::new();
-            for (i, u) in doc.units.iter().enumerate() {
-                if let Some(file) = &u.figure {
-                    let im = image::open(path.join(file))?.into_rgba8();
-                    let (w, h) = im.dimensions();
-                    let pixels = Pixels::new();
-                    pixels.set(w, h, im.into_raw());
-                    figures.insert(
-                        i,
-                        Scan {
-                            pixels,
-                            w: w as f32,
-                            h: h as f32,
-                        },
-                    );
-                }
-            }
-            Ok((doc, scans, figures))
-        };
-        match load() {
-            Ok((doc, scans, figures)) => {
-                self.pending = None;
-                self.active = None;
-                self.hover = None;
-                self.dir = path;
-                self.scans = scans;
-                self.figures = figures;
-                self.fields = doc.units.iter().map(|u| TextEdit::new(&u.text)).collect();
-                self.doc = doc;
-                self.tab = 0;
-                self.red = false;
-                self.attach = false;
-                self.status = "Saved locally".into();
-            }
-            Err(e) => self.status = e.to_string(),
         }
+        Ok((doc, scans, figures))
+    }
+    fn show(&mut self, path: PathBuf, (doc, scans, figures): Loaded) {
+        self.hint = true;
+        self.pending = None;
+        self.active = None;
+        self.hover = None;
+        self.dir = path;
+        self.scans = scans;
+        self.figures = figures;
+        self.fields = doc.units.iter().map(|u| TextEdit::new(&u.text)).collect();
+        self.doc = doc;
+        self.tab = 0;
+        self.red = false;
+        self.attach = false;
+        self.status = "Saved locally".into();
     }
     pub fn save(&mut self) {
         self.status = match self.doc.save(&self.dir) {
             Ok(()) => "Saved locally".into(),
-            Err(e) => format!("Could not save: {e}"),
+            Err(e) => {
+                self.job = Job::Save;
+                self.problem = Some(e.to_string());
+                "Unsaved edits".into()
+            }
         }
     }
     pub fn edit(&mut self, i: usize) {
@@ -295,9 +436,18 @@ impl State {
             };
             path
         };
-        self.status = match pdf::export(&self.doc, &self.dir, &path, red, self.attach) {
-            Ok(()) => format!("Exported {}", path.display()),
-            Err(e) => format!("Export failed: {e}"),
-        };
+        let doc = self.doc.clone();
+        let dir = self.dir.clone();
+        let attach = self.attach;
+        self.options = false;
+        if self.fixture {
+            pdf::export(&doc, &dir, &path, red, attach).unwrap();
+            self.saved = Some(path);
+            return;
+        }
+        self.work(Job::Export(red), "Saving your PDF", move |_| {
+            pdf::export(&doc, &dir, &path, red, attach)?;
+            Ok(Update::Saved(path))
+        });
     }
 }

@@ -10,16 +10,128 @@ mod parse;
 mod pdf;
 #[cfg(any(test, debug_assertions))]
 mod sample;
+mod setup;
 mod state;
 mod ui;
 use state::State;
 fn main() {
     rune::run(rune::AppSpec::<State> {
         #[cfg(debug_assertions)]
-        scenes: &[("invoice", sample::editor), ("redline", sample::redline)],
+        scenes: &[
+            ("invoice", sample::editor),
+            ("diagram", sample::diagram),
+            ("error-details", |s| {
+                sample::error(s, "Checksum failed for inference.onnx");
+                s.details = true
+            }),
+            ("cancelled", |s| {
+                sample::sample(s);
+                s.cancel()
+            }),
+            ("redline", sample::redline),
+            ("home", sample::sample),
+            ("empty", |s| {
+                sample::sample(s);
+                s.recent.clear()
+            }),
+            ("setup", sample::setup),
+            ("details", |s| {
+                sample::setup(s);
+                s.details = true
+            }),
+            ("checking", |s| {
+                sample::setup(s);
+                s.setup_progress.step = 4;
+                s.setup_progress.done = s.setup_progress.total
+            }),
+            ("offline", |s| sample::error(s, "Network unreachable")),
+            ("disk", |s| sample::error(s, "No space left on device")),
+            ("checksum", |s| sample::error(s, "Checksum failed")),
+            ("editor", |s| {
+                sample::editor(s);
+                s.tab = 0
+            }),
+            ("empty-notes", |s| {
+                sample::editor(s);
+                s.tab = 1
+            }),
+            ("empty-history", |s| {
+                sample::editor(s);
+                s.tab = 3
+            }),
+            ("empty-check", |s| {
+                sample::editor(s);
+                for u in &mut s.doc.units {
+                    u.flags.clear()
+                }
+            }),
+            ("notes", |s| {
+                sample::redline(s);
+                s.tab = 1;
+                s.red = false
+            }),
+            ("history", |s| {
+                sample::redline(s);
+                s.tab = 3
+            }),
+            ("move", |s| {
+                sample::editor(s);
+                s.shift(1, Some(-1))
+            }),
+            ("note", |s| {
+                sample::editor(s);
+                s.active = Some(28);
+                s.fields[28].set_selection(0, 5);
+                s.annotate(true)
+            }),
+            ("export", |s| {
+                sample::editor(s);
+                s.options = true
+            }),
+            ("saved", |s| {
+                sample::editor(s);
+                s.saved = Some(s.dir.join("clean.pdf"))
+            }),
+            ("settings", |s| {
+                sample::sample(s);
+                s.settings = true
+            }),
+            ("save-error", |s| {
+                sample::error(s, "Permission denied");
+                s.job = crate::state::Job::Save
+            }),
+            ("read-error", |s| {
+                sample::error(s, "No readable regions");
+                s.job = crate::state::Job::Import("scan.pdf".into())
+            }),
+            ("export-error", |s| {
+                sample::error(s, "Access denied");
+                s.job = crate::state::Job::Export(false)
+            }),
+            ("start", |s| sample::busy(s, "Getting ready to read")),
+            ("layout", |s| {
+                sample::busy(s, "Reading page 2 of 3…   Finding the layout")
+            }),
+            ("reading", |s| {
+                sample::busy(s, "Reading page 2 of 3…   Reading text   ·   Part 9 of 19")
+            }),
+            ("double-check", |s| {
+                sample::busy(
+                    s,
+                    "Reading page 2 of 3…   Double-checking with a second reader   ·   Part 9 of 19",
+                )
+            }),
+            ("saving", |s| {
+                sample::busy(s, "Saving your PDF");
+                s.job = crate::state::Job::Export(false)
+            }),
+            ("opening", |s| {
+                sample::busy(s, "Opening your saved document")
+            }),
+        ],
         min_size: Some((1024., 640.)),
         setup: Some(State::setup),
         poll: Some(State::poll),
-        ..rune::AppSpec::new("Scan Editor", (1420., 900.), State::init, ui::view)
+        ..rune::AppSpec::new("Scan Editor", (1366., 768.), State::init, ui::view)
     });
 }
