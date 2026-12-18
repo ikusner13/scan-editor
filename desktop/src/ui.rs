@@ -124,9 +124,9 @@ fn details(mut p: El, s: &State, value: &str) -> El {
     }
     p
 }
-fn problem(s: &State, error: &str) -> El {
+pub fn error_message(job: &Job, error: &str) -> &'static str {
     let lower = error.to_lowercase();
-    let msg = if [
+    if [
         "space left",
         "disk full",
         "disk is full",
@@ -138,7 +138,7 @@ fn problem(s: &State, error: &str) -> El {
     .any(|v| lower.contains(v))
     {
         "There isn’t enough room on this computer. Free up disk space and try again."
-    } else if matches!(s.job, Job::Setup)
+    } else if matches!(job, Job::Setup)
         && [
             "network",
             "dns",
@@ -156,7 +156,7 @@ fn problem(s: &State, error: &str) -> El {
     } else if lower.contains("missing local file") {
         "A reading tool is missing. Restore it from a backup, then try again. Details shows the missing file."
     } else {
-        match s.job {
+        match job {
             Job::Collection | Job::Tips => {
                 "The setting couldn’t be saved. Check that this computer allows saving files and try again."
             }
@@ -186,7 +186,10 @@ fn problem(s: &State, error: &str) -> El {
             }
             Job::Folder(_) => "The folder couldn’t be opened. Check that it’s still available.",
         }
-    };
+    }
+}
+fn problem(s: &State, error: &str) -> El {
+    let msg = error_message(&s.job, error);
     let mut buttons = row()
         .gap(10.)
         .child(button("retry", "Try again", true, State::retry));
@@ -196,7 +199,7 @@ fn problem(s: &State, error: &str) -> El {
     screen(details(
         panel("Something needs your attention")
             .child(label(msg).wrap())
-            .child(buttons),
+            .child(buttons.child(feedback_button())),
         s,
         error,
     ))
@@ -406,6 +409,7 @@ fn home(s: &State) -> El {
                 .items_center()
                 .child(label("PNG, JPG or PDF"))
                 .child(el().grow(1.))
+                .child(feedback_button())
                 .child(button("settings", "Settings", false, State::settings_view)),
         )
         .child(label(s.status.clone()).wrap())
@@ -602,6 +606,17 @@ fn document(s: &State, width: f32) -> El {
 fn scans(s: &State, width: f32) -> El {
     let mut list = col()
         .key("scans")
+        .on_scroll_offset_state(move |s: &mut State, pos, tx| {
+            let mut y = pos.offset[1] + pos.viewport[1] / 2.;
+            for (i, im) in s.scans.iter().enumerate() {
+                s.visible_page = i;
+                y -= im.h * width / im.w + 12.;
+                if y <= 0. {
+                    break;
+                }
+            }
+            tx.live_only();
+        })
         .w(width)
         .h_full()
         .gap(12.)
@@ -814,6 +829,9 @@ fn sidebar(s: &State, width: f32) -> El {
         .child(list)
 }
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    if let Some(f) = &s.feedback {
+        return feedback(s, f);
+    }
     if let Some(e) = &s.problem {
         return problem(s, e);
     }
@@ -852,16 +870,25 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .gap(8.)
         .fill(c(PAPER))
         .child(button("home", "Documents", false, State::home))
+        .child(feedback_button())
         .child(button("edit", "Edit", !s.red, |s| s.red = false))
         .child(button("red", "Show changes", s.red, |s| s.red = true))
         .child(button("highlight", "Highlight", false, |s| {
             s.annotate(false)
         }))
         .child(button("note", "Add note", false, |s| s.annotate(true)))
-        .child(button("up", "Move block up", false, |s| s.move_active(-1)))
-        .child(button("down", "Move block down", false, |s| {
-            s.move_active(1)
-        }))
+        .child(button(
+            "up",
+            if w < 1180. { "Up" } else { "Move block up" },
+            false,
+            |s| s.move_active(-1),
+        ))
+        .child(button(
+            "down",
+            if w < 1180. { "Down" } else { "Move block down" },
+            false,
+            |s| s.move_active(1),
+        ))
         .child(el().grow(1.))
         .child(button("settings", "Settings", false, State::settings_view))
         .child(button("export", "Save as PDF", true, |s| s.options = true));
@@ -941,4 +968,178 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     )
     .child(body)
     .pb(16.)
+}
+
+fn feedback_button() -> El {
+    button("feedback", "Send feedback", false, crate::feedback::open)
+}
+
+fn feedback(s: &State, f: &crate::feedback::Form) -> El {
+    use crate::feedback::CATEGORIES;
+    let close = |s: &mut State| s.feedback = None;
+    if let Some(path) = f.saved.clone() {
+        return screen(
+            panel("Saved to Desktop — email it to Ian")
+                .child(label(path.file_name().unwrap().to_string_lossy()).wrap())
+                .child(label(
+                    "Attach this ZIP to your email. Nothing was uploaded.",
+                ))
+                .child(
+                    row()
+                        .gap(12.)
+                        .child(button("folder", "Open folder", true, move |s| {
+                            if let Err(e) = State::open_folder(&path) {
+                                crate::diagnostics::log(&crate::diagnostics::error(
+                                    &Job::Folder(path.clone()),
+                                    &e.to_string(),
+                                ));
+                                s.feedback.as_mut().unwrap().error = Some(
+                                    "Couldn’t open the folder. Look on your Desktop for the ZIP.",
+                                );
+                            }
+                        }))
+                        .child(button("done", "Done", false, close)),
+                )
+                .child(label(f.error.unwrap_or(""))),
+        );
+    }
+    let question = "What went wrong or what would help?";
+    let mut form = col()
+        .w(506.)
+        .gap(12.)
+        .child(heading("Send feedback"))
+        .child(label(
+            "Nothing is uploaded by the app. Your Desktop may sync to the cloud.",
+        ))
+        .child(text(question).font(type_::TITLE).color(c(INK)))
+        .child(
+            text_input(&f.message, type_::BODY)
+                .key("message")
+                .label(question)
+                .w_full()
+                .min_h(80.)
+                .padding(10.)
+                .radius(8.)
+                .border(1., c(LINE))
+                .color(c(INK))
+                .on_edit(|s: &mut State| &mut s.feedback.as_mut().unwrap().message),
+        );
+    for n in [0, 3] {
+        let mut choices = row().gap(6.);
+        for (i, &name) in CATEGORIES.iter().enumerate().skip(n).take(3) {
+            choices = choices.child(button(
+                &format!("category-{i}"),
+                name,
+                i == f.category,
+                move |s| s.feedback.as_mut().unwrap().category = i,
+            ));
+        }
+        form = form.child(choices);
+    }
+    form = form.child(
+        text("Include in the report")
+            .font(type_::TITLE)
+            .color(c(INK)),
+    );
+    if f.page.is_some() {
+        form = form
+            .child(checkbox(
+                "include-page",
+                "This page of the scan",
+                f.scan,
+                |s| {
+                    let f = s.feedback.as_mut().unwrap();
+                    f.scan = !f.scan;
+                },
+            ))
+            .child(label(
+                "Contains your document, including the selected region.",
+            ))
+            .child(checkbox(
+                "include-text",
+                "The text the app read and my edits to it",
+                f.text,
+                |s| {
+                    let f = s.feedback.as_mut().unwrap();
+                    f.text = !f.text;
+                },
+            ))
+            .child(label(
+                "Contains document text from this page and joined paragraphs.",
+            ));
+    }
+    form = form
+        .child(checkbox(
+            "include-tech",
+            "Technical details",
+            f.technical,
+            |s| {
+                let f = s.feedback.as_mut().unwrap();
+                f.technical = !f.technical;
+            },
+        ))
+        .child(label(
+            "App, computer, reading tools, recent activity and errors.",
+        ));
+    if let Some(e) = f.error {
+        form = form.child(label(e).wrap());
+    }
+    form = form.child(
+        row()
+            .gap(10.)
+            .child(button(
+                "save-report",
+                "Save report",
+                true,
+                crate::feedback::save,
+            ))
+            .child(button("cancel", "Cancel", false, close)),
+    );
+    let title = |name: &str| text(name.to_owned()).font(type_::TITLE).color(c(TEAL));
+    let mut preview = col()
+        .key("preview")
+        .w(388.)
+        .h(500.)
+        .padding(16.)
+        .gap(10.)
+        .radius(10.)
+        .fill(c(BG))
+        .scroll(ScrollSpec::default())
+        .child(title("Report preview · scroll to see all files"))
+        .child(title("feedback.json"))
+        .child(label(CATEGORIES[f.category]))
+        .child(label(f.location.clone()).wrap())
+        .child(label(f.message.text.clone()).wrap());
+    if f.scan {
+        for (name, image) in [
+            ("page.png", f.page.and_then(|p| s.scans.get(p))),
+            ("region.png", f.crop.as_ref()),
+        ] {
+            if let Some(im) = image {
+                let w = 342_f32.min(im.w);
+                preview = preview
+                    .child(title(name))
+                    .child(el().size(w, w * im.h / im.w).pixels(&im.pixels));
+            }
+        }
+    }
+    if f.text {
+        preview = preview
+            .child(title("reading.txt"))
+            .child(label(f.reading.clone()).wrap());
+    }
+    if f.technical {
+        preview = preview
+            .child(title("technical.txt"))
+            .child(label(f.details.clone()).wrap());
+    }
+    screen(
+        row()
+            .padding(24.)
+            .gap(22.)
+            .fill(c(PAPER))
+            .radius(16.)
+            .child(form)
+            .child(preview),
+    )
 }

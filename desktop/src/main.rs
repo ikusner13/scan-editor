@@ -1,6 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod diagnostics;
 mod doc;
 mod engine;
+mod feedback;
 mod grid;
 mod import;
 mod join;
@@ -16,9 +18,21 @@ mod training;
 mod ui;
 use state::State;
 fn main() {
+    let marker = (!std::env::args_os().any(|a| a == "--scene"))
+        .then(diagnostics::start)
+        .flatten();
     rune::run(rune::AppSpec::<State> {
         #[cfg(debug_assertions)]
         scenes: &[
+            ("feedback-empty", |s| {
+                sample::editor(s);
+                feedback::open(s)
+            }),
+            ("feedback-filled", sample::feedback),
+            ("feedback-saved", |s| {
+                sample::feedback(s);
+                feedback::save(s)
+            }),
             ("invoice", sample::editor),
             ("diagram", sample::diagram),
             ("error-details", |s| {
@@ -182,4 +196,7 @@ fn main() {
         poll: Some(State::poll),
         ..rune::AppSpec::new("Scan Editor", (1366., 768.), State::init, ui::view)
     });
+    if let Some(path) = marker {
+        let _ = std::fs::remove_file(path);
+    }
 }
