@@ -21,6 +21,10 @@ fn download(root: &Path, line: &str, progress: &dyn Fn(String)) -> Result<PathBu
     if dest.exists() {
         return Ok(dest);
     }
+    ensure!(
+        !root.join("installed").exists(),
+        "Missing local file {name}. Restore the file from backup to keep working offline."
+    );
     progress(format!("Downloading {name}"));
     let mut response = ureq::get(url).call()?;
     let mut reader = response.body_mut().as_reader();
@@ -122,6 +126,9 @@ impl Engines {
             .lines()
             .map(|line| download(root, line, progress))
             .collect::<Result<_>>()?;
+        if !root.join("installed").exists() {
+            fs::write(root.join("installed"), b"")?
+        }
         Ok(Self { servers, models })
     }
 
@@ -252,4 +259,21 @@ impl Server {
             .context("Missing OCR response")?
             .to_owned())
     }
+}
+
+#[test]
+fn completed_setup_stays_offline_if_a_file_disappears() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("installed"), b"").unwrap();
+    let missing = download(
+        dir.path(),
+        include_str!("../models.tsv").lines().next().unwrap(),
+        &|_| panic!("unexpected download"),
+    );
+    assert!(
+        missing
+            .unwrap_err()
+            .to_string()
+            .contains("Missing local file")
+    );
 }

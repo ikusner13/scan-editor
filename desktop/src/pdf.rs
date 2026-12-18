@@ -12,7 +12,7 @@ use krilla::{
 use similar::ChangeTag::{self, *};
 use std::{fs, path::Path};
 
-type Runs = Vec<(ChangeTag, String)>;
+type Runs = Vec<(ChangeTag, String, bool)>;
 const WIDTH: f32 = 612.;
 const HEIGHT: f32 = 792.;
 const LEFT: f32 = 42.;
@@ -22,6 +22,7 @@ struct Word {
     x: f32,
     w: f32,
     tag: ChangeTag,
+    marked: bool,
     text: String,
 }
 struct Line {
@@ -43,7 +44,7 @@ impl Layout {
         for (width, runs) in cells {
             let mut index = 0;
             let mut x = left + 5.;
-            for (tag, run) in runs {
+            for (tag, run, marked) in runs {
                 for token in run.split_inclusive(char::is_whitespace) {
                     let mut word = String::new();
                     let mut w = 0.;
@@ -57,10 +58,17 @@ impl Layout {
                             * size
                             / self.face.units_per_em() as f32;
                         if w + advance > width - 10. && !word.is_empty() {
+                            if x > left + 5. {
+                                index += 1;
+                                if words.len() <= index {
+                                    words.push(vec![])
+                                }
+                            }
                             words[index].push(Word {
                                 x: left + 5.,
                                 w,
                                 tag,
+                                marked,
                                 text: std::mem::take(&mut word),
                             });
                             index += 1;
@@ -84,6 +92,7 @@ impl Layout {
                         x,
                         w,
                         tag,
+                        marked,
                         text: word,
                     });
                     x += w;
@@ -104,7 +113,7 @@ impl Layout {
         }
     }
     fn label(&mut self, s: impl Into<String>, heading: bool) {
-        self.row(vec![(BODY, vec![(Equal, s.into())])], heading)
+        self.row(vec![(BODY, vec![(Equal, s.into(), false)])], heading)
     }
     fn page(&mut self, pdf: &mut Document, font: &Font) {
         for lines in self.lines.chunks(((HEIGHT - 2. * LEFT) / LINE) as usize) {
@@ -134,6 +143,15 @@ impl Layout {
                     rect(LEFT, y + LINE - 0.5, BODY, 0.5, gray);
                 }
                 for word in &line.words {
+                    if word.marked {
+                        rect(
+                            word.x,
+                            y + 1.,
+                            word.w,
+                            LINE - 2.,
+                            rgb::Color::new(255, 230, 145),
+                        );
+                    }
                     let color = ink(word.tag);
                     if word.tag != Equal {
                         rect(
@@ -172,17 +190,55 @@ fn ink(tag: ChangeTag) -> rgb::Color {
         Insert => rgb::Color::new(0, 113, 85),
     }
 }
-fn runs(u: &Unit, red: bool) -> Runs {
-    if !red {
-        return vec![(Equal, u.text.clone())];
-    }
-    let mut r = u.diff();
-    for i in 1..r.len() {
-        if r[i].0 == Insert && r[i - 1].0 == Delete {
-            r[i - 1].1.push(' ')
+fn runs(u: &Unit, red: bool, note_base: Option<usize>) -> Runs {
+    let source = if red {
+        u.diff()
+    } else {
+        vec![(Equal, u.text.clone())]
+    };
+    let mut result = vec![];
+    let mut pos = 0;
+    let mut deleted = false;
+    for (tag, value) in source {
+        if tag == Delete {
+            result.push((tag, value, false));
+            deleted = true;
+            continue;
+        }
+        if deleted && tag == Insert {
+            result.push((Equal, " ".into(), false))
+        }
+        deleted = false;
+        let end = pos + value.len();
+        let mut cuts = vec![end];
+        if note_base.is_some() {
+            for note in &u.notes {
+                cuts.extend(
+                    [note.range.start, note.range.end]
+                        .into_iter()
+                        .filter(|&p| p > pos && p < end),
+                );
+            }
+            cuts.sort_unstable();
+            cuts.dedup();
+        }
+        for cut in cuts {
+            let marked = note_base.is_some() && u.notes.iter().any(|n| n.range.contains(&pos));
+            result.push((tag, u.text[pos..cut].into(), marked));
+            if let Some(base) = note_base {
+                for (j, _) in u
+                    .notes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, n)| n.range.end == cut && !n.range.is_empty())
+                {
+                    result.push((Equal, format!("[{}]", base + j + 1), false));
+                }
+            }
+            pos = cut;
         }
     }
-    r
+    result
 }
 pub fn export(doc: &Doc, dir: &Path, dest: &Path, red: bool, attach: bool) -> Result<()> {
     let bytes = rune_text_fonts::fonts::default_fonts::native_inter_bytes(0);
@@ -207,10 +263,9 @@ pub fn export(doc: &Doc, dir: &Path, dest: &Path, red: bool, attach: bool) -> Re
                 let w = BODY / cells.len() as f32;
                 layout.row(cells.drain(..).map(|v| (w, v)).collect(), false);
             }
-            let mut body = runs(u, red);
+            let body = runs(u, red, Some(notes.len()));
             for n in &u.notes {
                 notes.push(format!("[{}] “{}”  {}", notes.len() + 1, n.quote, n.body));
-                body.push((Equal, format!(" [{}]", notes.len())));
             }
             if u.cell.is_some() {
                 cells.push(body)
@@ -236,8 +291,8 @@ pub fn export(doc: &Doc, dir: &Path, dest: &Path, red: bool, attach: bool) -> Re
         layout.label("Summary of changes", true);
         layout.row(
             vec![
-                (150., vec![(Equal, "Location".into())]),
-                (BODY - 150., vec![(Equal, "Change".into())]),
+                (150., vec![(Equal, "Location".into(), false)]),
+                (BODY - 150., vec![(Equal, "Change".into(), false)]),
             ],
             false,
         );
@@ -249,8 +304,8 @@ pub fn export(doc: &Doc, dir: &Path, dest: &Path, red: bool, attach: bool) -> Re
         {
             layout.row(
                 vec![
-                    (150., vec![(Equal, u.label(i))]),
-                    (BODY - 150., runs(u, true)),
+                    (150., vec![(Equal, u.label(i), false)]),
+                    (BODY - 150., runs(u, true, None)),
                 ],
                 false,
             );

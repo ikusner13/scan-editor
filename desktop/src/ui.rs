@@ -145,6 +145,18 @@ fn unit(s: &State, i: usize, width: f32) -> El {
             .color(c(INK))
             .spellcheck(false)
             .on_edit(move |s: &mut State| &mut s.fields[i])
+            .on_input_key(move |s: &mut State, ev, _| {
+                if let rune::Key::Text(typed) = &ev.key
+                    && !typed.is_empty()
+                    && s.fields[i].selected() == typed
+                {
+                    let (a, b) = s.fields[i].range();
+                    if let Some(j) = s.doc.units[i].flags.iter().position(|f| f.range == (a..b)) {
+                        s.check(i, j);
+                    }
+                }
+                false
+            })
             .on_input_change(move |s: &mut State, _| s.edit(i))
             .on_focus_change(move |s: &mut State, focused, _| {
                 if focused {
@@ -179,6 +191,7 @@ fn unit(s: &State, i: usize, width: f32) -> El {
     };
     field
         .key(format!("unit-{i}"))
+        .label(u.label(i))
         .w(width)
         .min_h(30.)
         .padding(5.)
@@ -368,7 +381,11 @@ fn sidebar(s: &State, width: f32) -> El {
         .h_full()
         .gap(10.)
         .child(tabs)
-        .child(label(format!("{count} entries")))
+        .child(label(if count == 1 {
+            "1 entry".into()
+        } else {
+            format!("{count} entries")
+        }))
         .child(list)
 }
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -445,6 +462,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(
                     text_input(&s.note, type_::BODY)
                         .key("note-body")
+                        .label("Note text")
                         .grow(1.)
                         .min_h(34.)
                         .padding(7.)

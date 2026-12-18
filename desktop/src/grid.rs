@@ -4,7 +4,7 @@ pub type BoxPx = [u32; 4];
 
 // Project local contrasts along candidate slopes. A printed rule survives
 // blur and uneven paper brightness better than a global black threshold.
-pub fn detect(gray: &GrayImage) -> Option<BoxPx> {
+fn locate(gray: &GrayImage) -> Option<(BoxPx, f32, f32, f32)> {
     let (w, h) = gray.dimensions();
     let k = ((w as f32 * 0.004).round() as u32).max(1);
     if h <= 2 * k {
@@ -50,12 +50,35 @@ pub fn detect(gray: &GrayImage) -> Option<BoxPx> {
     let bottom = *lines.last()? as f32 - w as f32 / 2.;
     let margin = slope.abs() * w as f32 / 2. + 12.;
     let y = (top - margin).max(0.) as u32;
-    Some([0, y, w, ((bottom + margin).ceil() as u32).min(h) - y])
+    Some((
+        [0, y, w, ((bottom + margin).ceil() as u32).min(h) - y],
+        slope,
+        top,
+        bottom,
+    ))
 }
 
 pub fn crop(page: &DynamicImage) -> Option<(BoxPx, DynamicImage)> {
-    let b @ [x, y, w, h] = detect(&page.to_luma8())?;
-    Some((b, page.crop_imm(x, y, w, h)))
+    let (bbox, slope, top, bottom) = locate(&page.to_luma8())?;
+    let (sin, cos) = slope.atan().sin_cos();
+    let (cx, cy) = (page.width() as f32 / 2., page.height() as f32 / 2.);
+    let first = (top - cy) * cos - 12.;
+    let height = ((bottom - top) * cos + 24.).round() as u32;
+    let aligned = image::RgbaImage::from_fn(page.width(), height, |x, y| {
+        let dx = x as f32 - cx;
+        let dy = y as f32 + first;
+        image::imageops::interpolate_bilinear(
+            page,
+            cx + dx * cos + dy * sin,
+            cy - dx * sin + dy * cos,
+        )
+        .unwrap_or(image::Rgba([255; 4]))
+    });
+    Some((bbox, aligned.into()))
+}
+#[cfg(any(test, debug_assertions))]
+pub fn detect(gray: &GrayImage) -> Option<BoxPx> {
+    locate(gray).map(|r| r.0)
 }
 #[test]
 fn invoice_grid() {
