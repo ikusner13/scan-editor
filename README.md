@@ -17,13 +17,13 @@ The app downloads its reading tools once, about 2.73 GB. Upgrading from 0.2.0 do
 
 ## Using it
 
-**Quick read** is on by default. The app finds the layout and reads the text. For a third step that double-checks the text with a second reader, turn off **Settings → Quick read** before opening a scan. This takes longer and adds a **To check** list. Saved documents keep their original reading mode.
+**Quick read** is on by default. The app finds the layout, reads the text and looks for possible missing or extra decimal points and digits in printed text. Turn off **Settings → Quick read** before opening a scan to have a second reader check the text too. This takes longer. Saved documents keep their original reading mode.
 
 On Windows, Scan Editor shows a tip before and during reading if the laptop is on battery, battery saver is on, or Power mode is below **Best performance**. **Power settings** opens the Windows controls. Reading continues while you make changes.
 
 1. Choose **Open a scan** and pick a PDF, PNG or JPG.
 2. The scan is on the left and the editable text is in the middle. Click any text to fix it. Every edit is tracked automatically.
-3. If you used both readers, **To check** on the right lists words they disagreed on. Compare each one with the scan and pick the right version. Important numbers, names and dates are still worth checking against the paper.
+3. Look for **To check** on the right. It lists possible number errors and, if you used both readers, words they disagreed on. Compare each item with the scan. Always check important numbers, names and dates against the paper, even when there are no warnings.
 4. **Save as PDF** gives you a choice:
    - **Clean copy:** the corrected text.
    - **Marked-up copy:** shows what you changed, plus highlights and notes.
@@ -39,7 +39,7 @@ Everything below happens on your computer. The internet is only used once, the f
 ```mermaid
 flowchart LR
     A["📄 Your scan<br/>(PDF, PNG or JPG)"] --> B["1. Find the layout<br/>What is a paragraph, a table,<br/>a drawing, a page number?"]
-    B --> C["2. Read each part<br/>An AI reader turns each<br/>piece into text"]
+    B --> C["2. Read each part<br/>An AI reader turns each<br/>piece into text.<br/>Check numbers against the scan"]
     C --> D{"Quick read<br/>turned off?"}
     D -- "yes" --> E["3. Double-check<br/>A second reader reads it again.<br/>Disagreements go to To check"]
     D -- "no (default)" --> F
@@ -84,15 +84,20 @@ Ordinary PDF tools read a page left to right, top to bottom. That's why tables, 
 
 ### Step 2 and 3: Read, then (optionally) double-check
 
-Each part is cut out of the page and handed to an AI reader, which turns the picture of the text into real text. With **Quick read** off, a second, different reader reads every part again. Where the two disagree, the word goes on the **To check** list so you can compare it with the scan.
+Each part is cut out of the page and handed to an AI reader, which turns the picture of the text into real text. Scan Editor checks the shapes on the paper for clues that a number may be wrong. For example, a small dot before a digit could mean the reader missed a decimal point. When the surrounding words line up, **To check** points you to the number. You decide whether to change it.
+
+This works best on clearly separated printed characters. It skips table cells and drawing labels, and it can’t tell two digits of the same size apart. With **Quick read** off, a second reader also reads every part, including tables and drawings. Differences such as `4 ft` and `4ft` are ignored. A change from `4 ft` to `4 in` or `.4 ft` goes on the list.
 
 ```mermaid
 flowchart LR
     P["A piece of the page"] --> R1["Reader 1"]
     P --> R2["Reader 2<br/>(only with Quick read off)"]
-    R1 --> S{"Same answer?"}
+    P --> N["Check printed numbers"]
+    R1 --> N
+    N -- "possible error" --> TC
+    R1 --> S{"Readers agree?"}
     R2 --> S
-    S -- "yes" --> OK["Text"]
+    S -- "yes" --> OK["No reader disagreement"]
     S -- "no" --> TC["Text, with the word<br/>listed under To check"]
 ```
 

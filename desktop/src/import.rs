@@ -167,33 +167,32 @@ pub fn assemble(
         for u in &mut doc.units {
             u.source = Some(usize::from(u.bbox.is_some()))
         }
-        let Some(checks) = checks else {
-            doc.save(dir)?;
-            return Ok(doc);
-        };
-        let other = read(checks);
-        for table in [true, false] {
-            let plain = other
-                .iter()
-                .filter(|u| u.bbox.is_some() == table)
-                .map(|u| u.text.as_str())
-                .collect::<Vec<_>>()
-                .join(" ");
-            let ids = doc
-                .units
-                .iter()
-                .enumerate()
-                .filter_map(|(i, u)| (u.bbox.is_some() == table).then_some(i))
-                .collect::<Vec<_>>();
-            let mut group = ids
-                .iter()
-                .map(|&i| std::mem::take(&mut doc.units[i]))
-                .collect::<Vec<_>>();
-            doubts(&mut group, &plain);
-            for (i, u) in ids.into_iter().zip(group) {
-                doc.units[i] = u;
+        if let Some(checks) = checks {
+            let other = read(checks);
+            for table in [true, false] {
+                let plain = other
+                    .iter()
+                    .filter(|u| u.bbox.is_some() == table)
+                    .map(|u| u.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let ids = doc
+                    .units
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, u)| (u.bbox.is_some() == table).then_some(i))
+                    .collect::<Vec<_>>();
+                let mut group = ids
+                    .iter()
+                    .map(|&i| std::mem::take(&mut doc.units[i]))
+                    .collect::<Vec<_>>();
+                doubts(&mut group, &plain);
+                for (i, u) in ids.into_iter().zip(group) {
+                    doc.units[i] = u;
+                }
             }
         }
+        crate::numbers::check(&mut doc.units, &crops[0].1);
         doc.save(dir)?;
         return Ok(doc);
     }
@@ -268,6 +267,9 @@ pub fn assemble(
                     .collect::<Vec<_>>()
                     .join(" "),
             );
+        }
+        if !region.figure() && !captioned && region.kind != "table" {
+            crate::numbers::check(&mut units, image);
         }
         if region.figure() || captioned {
             let name = format!("figure-{i}.png");

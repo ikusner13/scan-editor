@@ -371,7 +371,7 @@ fn settings(s: &State) -> El {
         .child(el().w_full().h(1.).fill(c(LINE)))
         .child(label("Reading and privacy").color(c(TEAL)))
         .child(checkbox("quick-read","Quick read",!s.quick_read_off,State::toggle_quick_read))
-        .child(label("Skips the second reader’s double-check for faster reading. There’s no To check list.").wrap())
+        .child(label("Skips the second reader. To check can still flag possible decimal or digit errors in the scan.").wrap())
         .child(checkbox("collect","Save my corrections to improve reading later",!s.collection_off,State::toggle_collection))
         .child(label("Keeps a copy of the scan area and your corrected or confirmed text on this computer, never online. Unticking this stops new copies and keeps the ones already saved.").wrap());
     if s.correction_count == 0 {
@@ -569,8 +569,11 @@ fn unit(s: &State, i: usize, width: f32) -> El {
         })
 }
 fn reveal(s: &State, i: usize, tx: &mut Tx) {
-    if s.doc.units.get(i).is_some_and(|u| !u.boxes().is_empty()) {
-        tx.scroll_center_unless_visible_in("scans", format!("mark-{i}-0"))
+    reveal_at(s, i, s.fields[i].range().0, tx)
+}
+fn reveal_at(s: &State, i: usize, offset: usize, tx: &mut Tx) {
+    if let Some(u) = s.doc.units.get(i).filter(|u| u.bbox.is_some()) {
+        tx.scroll_center_unless_visible_in("scans", format!("mark-{i}-{}", u.section(offset)))
     }
 }
 fn document(s: &State, width: f32) -> El {
@@ -655,7 +658,10 @@ fn scans(s: &State, width: f32) -> El {
         .h_full()
         .gap(12.)
         .scroll(ScrollSpec::default());
-    let marks = [(s.active, true), (s.hover.filter(|&h| Some(h) != s.active), false)];
+    let marks = [
+        (s.active, true),
+        (s.hover.filter(|&h| Some(h) != s.active), false),
+    ];
     for (i, im) in s.scans.iter().enumerate() {
         let scale = width / im.w;
         let mut page = el()
@@ -664,7 +670,9 @@ fn scans(s: &State, width: f32) -> El {
             .pixels(&im.pixels);
         for (unit, filled) in marks {
             let Some(unit) = unit else { continue };
-            let Some(u) = s.doc.units.get(unit) else { continue };
+            let Some(u) = s.doc.units.get(unit) else {
+                continue;
+            };
             for (n, (p, [x, y, w, h])) in u.boxes().into_iter().enumerate() {
                 if p != i {
                     continue;
@@ -684,7 +692,7 @@ fn scans(s: &State, width: f32) -> El {
     }
     list
 }
-fn card(i: usize, name: String) -> El {
+fn card(i: usize, name: String, offset: usize) -> El {
     col()
         .w_full()
         .padding(12.)
@@ -697,7 +705,7 @@ fn card(i: usize, name: String) -> El {
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     s.active = Some(i);
                     tx.scroll_center(format!("unit-{i}"));
-                    reveal(s, i, tx)
+                    reveal_at(s, i, offset, tx)
                 }),
         )
 }
@@ -710,13 +718,14 @@ fn sidebar(s: &State, width: f32) -> El {
         .min_h(0.)
         .gap(8.)
         .scroll(ScrollSpec::default());
-    if s.tab == 2 && s.doc.units.iter().any(|u| !u.flags.is_empty()) {
+    let flagged = s.doc.units.iter().any(|u| !u.flags.is_empty());
+    if s.tab == 2 && flagged {
         list = list
-            .child(label("Two readers went over this scan and disagreed on these words. Compare each one with the scan on the left, then pick the right version.").wrap())
+            .child(label("Compare each item with the scan on the left. Check important numbers even if they aren’t listed.").wrap())
     }
     let mut count = 0;
     for (i, u) in s.doc.units.iter().enumerate() {
-        let entry = || card(i, u.label(i));
+        let entry = || card(i, u.label(i), 0);
         if s.tab == 0
             && let Some(msg) = s.doc.movement(i)
         {
@@ -774,12 +783,16 @@ fn sidebar(s: &State, width: f32) -> El {
                         ));
                     }
                     list = list.child(
-                        entry()
+                        card(i, u.label_at(i, f.range.start), f.range.start)
                             .child(
-                                text(format!("Now reads “{word}”. The second reader {}.", f.alt))
-                                    .font(type_::BODY)
-                                    .wrap()
-                                    .color(c(INK)),
+                                text(if f.scan {
+                                    format!("Now reads “{word}”. {}.", f.alt)
+                                } else {
+                                    format!("Now reads “{word}”. The second reader {}.", f.alt)
+                                })
+                                .font(type_::BODY)
+                                .wrap()
+                                .color(c(INK)),
                             )
                             .child(
                                 actions
@@ -825,7 +838,7 @@ fn sidebar(s: &State, width: f32) -> El {
         for e in s.doc.log.iter().rev() {
             count += 1;
             list = list.child(
-                card(e.unit, format!("{} · {}", e.kind, e.at))
+                card(e.unit, format!("{} · {}", e.kind, e.at), 0)
                     .child(label(format!("{} → {}", e.before, e.after)).wrap()),
             )
         }
@@ -834,7 +847,7 @@ fn sidebar(s: &State, width: f32) -> El {
         .iter()
         .enumerate()
     {
-        if j == 2 && s.doc.quick_read {
+        if j == 2 && s.doc.quick_read && !flagged && s.tab != 2 {
             continue;
         }
         tabs = tabs.child(button(&format!("tab-{j}"), *name, j == s.tab, move |s| {
@@ -847,7 +860,7 @@ fn sidebar(s: &State, width: f32) -> El {
                 [
                     "Your edits will appear here.",
                     "Select text to highlight it or add a note.",
-                    "No disagreements left to check.",
+                    "No items left to check.",
                     "Your edits, notes and checks will appear here in time order.",
                 ][s.tab],
             )

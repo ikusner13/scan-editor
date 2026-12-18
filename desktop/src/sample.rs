@@ -16,6 +16,7 @@ pub fn sample(s: &mut State) {
     doc.units[11].flags.push(crate::doc::Flag {
         range: 0..10,
         replacement: None,
+        scan: false,
         alt: "read “Demol ition”".into(),
     });
     doc.name = "Invoice · March 18, 2026".into();
@@ -115,6 +116,21 @@ fn workflow() {
     click(&mut rt, "tab-2");
     click(&mut rt, "check-11-0");
     assert_eq!(rt.state.doc.log.last().unwrap().kind, "Checked");
+
+    click(&mut rt, "tab-0");
+    rt.state.doc.quick_read = true;
+    rt.state.doc.units[28].flags.push(crate::doc::Flag {
+        range: 0..5,
+        alt: "Check the decimal point against the scan".into(),
+        replacement: None,
+        scan: true,
+    });
+    rt.frame(0.);
+    click(&mut rt, "tab-2");
+    click(&mut rt, "fix-28-0");
+    assert_eq!(rt.state.fields[28].selected(), "63.00");
+    click(&mut rt, "check-28-0");
+    assert!(rt.state.doc.units[28].flags.is_empty());
 }
 
 pub fn setup(s: &mut State) {

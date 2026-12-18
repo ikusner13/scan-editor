@@ -7,6 +7,7 @@ mod grid;
 mod import;
 mod join;
 mod layout;
+mod numbers;
 mod order;
 mod parse;
 mod pdf;

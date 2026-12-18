@@ -82,6 +82,9 @@ fn keeps_one_header_and_offsets_flags() {
     let u = units.last().unwrap();
     assert_eq!(u.text, "We need more.");
     assert_eq!(&u.text[u.flags[0].range.clone()], "more.");
+    let at = u.flags[0].range.start;
+    assert_eq!(u.section(at), 1);
+    assert_eq!(u.label_at(3, at), "Page 3 · Block 4");
 }
 
 #[test]
