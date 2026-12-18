@@ -50,6 +50,13 @@ impl Unit {
             "header" | "header_image" | "footer" | "footer_image" | "number"
         )
     }
+    pub fn boxes(&self) -> Vec<(usize, BoxPx)> {
+        self.bbox
+            .map(|b| (self.page, b))
+            .into_iter()
+            .chain(self.joins.iter().map(|j| (j.page, j.bbox)))
+            .collect()
+    }
 
     pub fn label(&self, i: usize) -> String {
         let page = self.page + 1;

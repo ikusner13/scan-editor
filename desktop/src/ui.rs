@@ -495,12 +495,16 @@ fn unit(s: &State, i: usize, width: f32) -> El {
                 false
             })
             .on_input_change(move |s: &mut State, _| s.edit(i))
-            .on_focus_change(move |s: &mut State, focused, _| {
+            .on_focus_change(move |s: &mut State, focused, tx| {
                 if focused {
-                    s.active = Some(i)
+                    s.active = Some(i);
+                    reveal(s, i, tx)
                 }
             })
-            .on_input_selection(move |s: &mut State, _| s.active = Some(i))
+            .on_input_selection(move |s: &mut State, tx| {
+                s.active = Some(i);
+                reveal(s, i, tx)
+            })
             .spans(
                 u.notes
                     .iter()
@@ -536,11 +540,16 @@ fn unit(s: &State, i: usize, width: f32) -> El {
         .on_hover_change(move |s: &mut State, over, tx| {
             if over {
                 s.hover = Some(i);
-                tx.scroll_into_view(format!("scan-{}", s.doc.units[i].page))
+                reveal(s, i, tx)
             } else if s.hover == Some(i) {
                 s.hover = None
             }
         })
+}
+fn reveal(s: &State, i: usize, tx: &mut Tx) {
+    if s.doc.units.get(i).is_some_and(|u| !u.boxes().is_empty()) {
+        tx.scroll_center_unless_visible_in("scans", format!("mark-{i}-0"))
+    }
 }
 fn document(s: &State, width: f32) -> El {
     let mut body = col()
@@ -567,7 +576,10 @@ fn document(s: &State, width: f32) -> El {
                         .size(inner, inner * im.h / im.w)
                         .pixels(&im.pixels)
                         .hit()
-                        .on_press(move |s: &mut State| s.active = Some(i)),
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            s.active = Some(i);
+                            reveal(s, i, tx)
+                        }),
                 );
                 i += 1;
                 continue;
@@ -621,25 +633,30 @@ fn scans(s: &State, width: f32) -> El {
         .h_full()
         .gap(12.)
         .scroll(ScrollSpec::default());
+    let marks = [(s.active, true), (s.hover.filter(|&h| Some(h) != s.active), false)];
     for (i, im) in s.scans.iter().enumerate() {
         let scale = width / im.w;
         let mut page = el()
             .key(format!("scan-{i}"))
             .size(width, im.h * scale)
             .pixels(&im.pixels);
-        if let Some(u) = s
-            .hover
-            .or(s.active)
-            .and_then(|i| s.doc.units.get(i))
-            .filter(|u| u.page == i)
-            && let Some([x, y, w, h]) = u.bbox
-        {
-            page = page.child(
-                el().absolute(x as f32 * scale, y as f32 * scale)
+        for (unit, filled) in marks {
+            let Some(unit) = unit else { continue };
+            let Some(u) = s.doc.units.get(unit) else { continue };
+            for (n, (p, [x, y, w, h])) in u.boxes().into_iter().enumerate() {
+                if p != i {
+                    continue;
+                }
+                let mut mark = el()
+                    .key(format!("mark-{unit}-{n}"))
+                    .absolute(x as f32 * scale, y as f32 * scale)
                     .size(w as f32 * scale, h as f32 * scale)
-                    .border(2., c(TEAL))
-                    .fill(c(TEAL).alpha(0.12)),
-            );
+                    .border(2., c(TEAL));
+                if filled {
+                    mark = mark.fill(c(TEAL).alpha(0.12))
+                }
+                page = page.child(mark);
+            }
         }
         list = list.child(page);
     }
@@ -655,7 +672,11 @@ fn card(i: usize, name: String) -> El {
         .child(
             label(name)
                 .hit()
-                .on_press(move |_: &mut State, tx: &mut Tx| tx.scroll_center(format!("unit-{i}"))),
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.active = Some(i);
+                    tx.scroll_center(format!("unit-{i}"));
+                    reveal(s, i, tx)
+                }),
         )
 }
 fn sidebar(s: &State, width: f32) -> El {
@@ -759,14 +780,10 @@ fn sidebar(s: &State, width: f32) -> El {
                                             .on_press(move |s: &mut State, tx: &mut Tx| {
                                                 s.red = false;
                                                 s.active = Some(i);
-                                                s.hover = Some(i);
                                                 s.fields[i].set_selection(range.start, range.end);
                                                 tx.focus(format!("unit-{i}"), false);
                                                 tx.scroll_center(format!("unit-{i}"));
-                                                tx.scroll_center(format!(
-                                                    "scan-{}",
-                                                    s.doc.units[i].page
-                                                ))
+                                                reveal(s, i, tx)
                                             })
                                     })
                                     .child(button(

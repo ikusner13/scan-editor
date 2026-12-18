@@ -93,6 +93,11 @@ fn main() {
                 sample::editor(s);
                 s.shift(1, Some(-1))
             }),
+            ("highlight", |s| {
+                sample::editor(s);
+                s.active = Some(28);
+                s.hover = Some(1)
+            }),
             ("note", |s| {
                 sample::editor(s);
                 s.active = Some(28);
