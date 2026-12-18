@@ -32,6 +32,7 @@ tempfile = "3"
 rune-text-fonts = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b" }
 ttf-parser = "0.25"
 ort = "=2.0.0-rc.15"
+lopdf = { version = "0.48.0", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_Power", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

@@ -81,7 +81,7 @@ pub struct State {
     pub figures: std::collections::HashMap<usize, Scan>,
     pub tab: usize,
     pub red: bool,
-    pub attach: bool,
+    pub fixing: Option<(usize, Range<usize>)>,
     pub hover: Option<usize>,
     pub active: Option<usize>,
     pub pending: Option<(usize, Range<usize>)>,
@@ -451,11 +451,14 @@ impl State {
         )
     }
     fn load(path: &std::path::Path) -> Result<Loaded> {
-        let doc = Doc::load(path)?;
+        let mut doc = Doc::load(path)?;
         let mut scans = vec![];
         for i in 0..doc.pages {
             let im = image::open(path.join(format!("{i}.png")))?.to_rgba8();
             let (w, h) = im.dimensions();
+            if doc.units.iter().any(|u|u.page==i && u.figure.is_none() && u.words.is_empty()) {
+                doc.locate(i,w,h,im.as_raw());
+            }
             let pixels = Pixels::new();
             pixels.set(w, h, im.into_raw());
             scans.push(Scan {
@@ -496,7 +499,7 @@ impl State {
         self.doc = doc;
         self.tab = 0;
         self.red = false;
-        self.attach = false;
+        self.fixing = None;
         self.status = "Saved locally".into();
     }
     pub fn save(&mut self) {
@@ -511,14 +514,42 @@ impl State {
             }
         }
     }
+    pub fn fix(&mut self,i:usize,range:Range<usize>){
+        self.fixing=Some((i,range));
+        self.edit(i);
+        self.fixing=None;
+    }
+    pub fn classify(&mut self,i:usize,old:Range<usize>){
+        let u=&mut self.doc.units[i];
+        let was_fix=u.fixes.contains(&old);
+        if was_fix {u.fixes.retain(|r|*r!=old)} else {u.fixes.push(old)}
+        let (a,b)=if was_fix {("Reading fix","Change")}else{("Change","Reading fix")};
+        self.doc.record(i,"Reclassified",a.into(),b.into());
+        self.capture=Some((i,None));
+        self.fixing=None;
+        self.save()
+    }
     pub fn edit(&mut self, i: usize) {
         let text = self.fields[i].text.clone();
         if text != self.doc.units[i].text {
             if self.pending.as_ref().is_some_and(|(id, _)| *id == i) {
                 self.pending = None;
             }
+            let before=&self.doc.units[i];
+            let was_fix=!before.fixes.is_empty();
+            let fixing=self.fixing.take().filter(|(id,r)|*id==i &&
+                text.starts_with(&before.text[..r.start]) && text.ends_with(&before.text[r.end..]) &&
+                text.len()>=before.text.len()-r.len())
+                .map(|(_,r)|r.start..text.len()-(before.text.len()-r.end));
             self.doc.edit(i, text, false);
-            self.capture = Some((i, None));
+            let unit=&mut self.doc.units[i];
+            if let Some(r)=fixing {
+                for e in unit.edits() {
+                    if !e.fix && e.new.start<=r.end && e.new.end>=r.start {unit.fixes.push(e.old)}
+                }
+                self.fixing=Some((i,r));
+            }
+            if was_fix || !unit.fixes.is_empty(){self.capture=Some((i,None));}
             self.save()
         }
     }
@@ -538,6 +569,7 @@ impl State {
     }
     pub fn undo(&mut self, i: usize) {
         self.pending = None;
+        self.fixing=None;
         let original = self.doc.units[i].original.clone();
         self.fields[i] = TextEdit::new(&original);
         self.doc.edit(i, original, true);

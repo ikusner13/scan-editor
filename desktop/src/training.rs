@@ -80,9 +80,10 @@ fn otsl(cells: &[&Unit], raw: &str) -> String {
             out.push_str("<nl>")
         }
         let tag = original.next().map(|m| m.as_str());
-        if !u.text.is_empty() {
+        let reading=u.reading(0..u.original.len());
+        if !reading.is_empty() {
             out.push_str("<fcel>");
-            out.push_str(&u.text)
+            out.push_str(&reading)
         } else if let Some(t @ ("<lcel>" | "<ucel>" | "<xcel>")) = tag {
             out.push_str(t)
         } else {
@@ -114,7 +115,7 @@ fn target(doc: &Doc, source: usize, unit: usize) -> (String, bool) {
         cells.extend(doc.units.iter().filter(|v| v.source == Some(source)));
         return (
             otsl(&cells, &src.raw),
-            cells.iter().any(|v| v.text != v.original),
+            cells.iter().any(|v| !v.fixes.is_empty()),
         );
     }
     if src.region.kind == "page" {
@@ -127,20 +128,18 @@ fn target(doc: &Doc, source: usize, unit: usize) -> (String, bool) {
                     '\n'
                 })
             }
-            body.push_str(&v.text)
+            body.push_str(&v.reading(0..v.original.len()))
         }
         return (
             body,
             doc.units
                 .iter()
-                .any(|v| v.source == Some(source) && v.text != v.original),
+                .any(|v| v.source == Some(source) && !v.fixes.is_empty()),
         );
     }
-    let mut a = 0;
     let mut b = 0;
     for j in &u.joins {
         if j.source.is_some_and(|n| n <= source) {
-            a = j.offset;
             b = j.original_offset
         } else {
             break;
@@ -150,7 +149,8 @@ fn target(doc: &Doc, source: usize, unit: usize) -> (String, bool) {
         .joins
         .iter()
         .find(|j| j.source.is_some_and(|n| n > source));
-    let text = u.text[a..next.map_or(u.text.len(), |j| j.offset)].trim();
+    let fixed=u.reading(b..next.map_or(u.original.len(), |j| j.original_offset));
+    let text=fixed.trim();
     let old = u.original[b..next.map_or(u.original.len(), |j| j.original_offset)].trim();
     (text.to_owned(), text != old)
 }
@@ -295,7 +295,7 @@ mod tests {
     }
     fn change(s: &mut State, text: &str) {
         s.fields[3].replace_text(text);
-        s.edit(3);
+        s.fix(3,0..s.doc.units[3].text.len());
         assert!(s.problem.is_none(), "{:?}", s.problem);
     }
     fn read(root: &Path) -> Value {
@@ -382,8 +382,11 @@ mod tests {
         let mut doc =
             crate::import::assemble(Path::new("test.pdf"), dir, &crops, &raw, Some(&raw))?;
         doc.edit(5, "77".into(), false);
+        assert_eq!(target(&doc, 1, 5).0, raw[1]);
+        doc.units[5].fixes.push(0..2);
         assert_eq!(target(&doc, 1, 5).0, raw[1].replace("63", "77"));
         doc.edit(6, "Débuts here.".into(), false);
+        doc.units[6].fixes.push(0..6);
         assert_eq!(target(&doc, 2, 6), ("Débuts".into(), true));
         assert_eq!(target(&doc, 3, 6), ("here.".into(), false));
         Ok(())

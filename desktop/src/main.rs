@@ -12,6 +12,7 @@ mod order;
 mod parse;
 mod pdf;
 mod power;
+mod position;
 #[cfg(any(test, debug_assertions))]
 mod sample;
 mod setup;

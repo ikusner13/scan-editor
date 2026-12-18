@@ -22,6 +22,8 @@ pub struct Note {
 #[derive(Serialize, Deserialize, Clone, Default, Debug)]
 #[serde(default)]
 pub struct Unit {
+    pub fixes: Vec<Range<usize>>,
+    pub words: Vec<crate::position::Word>,
     pub kind: String,
     pub source: Option<usize>,
     pub figure: Option<String>,
@@ -45,7 +47,69 @@ pub struct Join {
     #[serde(default)]
     pub source: Option<usize>,
 }
+#[derive(Clone,Debug)]
+pub struct Edit {
+    pub old: Range<usize>,
+    pub new: Range<usize>,
+    pub fix: bool,
+}
+
 impl Unit {
+    pub fn edits(&self)->Vec<Edit>{
+        if self.original==self.text{return vec![]}
+        let (mut a,mut b)=(0,0);
+        let mut out:Vec<Edit>=vec![];
+        let mut changed=false;
+        for (tag,text) in self.diff(){
+            if tag==ChangeTag::Equal {
+                changed=false;
+            }else if !changed {
+                out.push(Edit{old:a..a,new:b..b,fix:false});
+                changed=true;
+            }
+            if tag!=ChangeTag::Insert {a+=text.len()}
+            if tag!=ChangeTag::Delete {b+=text.len()}
+            if changed {
+                let e=out.last_mut().unwrap();
+                e.old.end=a;
+                e.new.end=b;
+                e.fix=self.fixes.contains(&e.old);
+            }
+        }
+        out
+    }
+    // A training target must never include an unrelated content change, even
+    // in another cell or another part of a joined paragraph.
+    pub fn reading(&self,range:Range<usize>)->String{
+        let mut result=self.original[range.clone()].to_string();
+        for e in self.edits().into_iter().rev().filter(|e|e.fix){
+            if e.old.start>=range.start && e.old.end<=range.end {
+                result.replace_range(e.old.start-range.start..e.old.end-range.start,&self.text[e.new]);
+            }
+        }
+        result
+    }
+    pub fn current_range(&self, range:Range<usize>)->Range<usize>{
+        let mut start=range.start;
+        let mut end=range.end;
+        for e in self.edits(){
+            let delta=e.new.len() as isize-e.old.len() as isize;
+            if e.old.end<=range.start {start=start.saturating_add_signed(delta);}
+            else if e.old.start<range.start {start=e.new.start;}
+            if e.old.end<=range.end {end=end.saturating_add_signed(delta);}
+            else if e.old.start<range.end {end=e.new.end;}
+        }
+        start..end.max(start)
+    }
+    pub fn selection(&self,range:Range<usize>)->Vec<(usize,BoxPx)>{
+        if range.is_empty(){return self.boxes()}
+        let marks:Vec<_>=self.words.iter().filter(|word|{
+            let r=self.current_range(word.range.clone());
+            r.start<range.end && r.end>range.start
+        }).map(|w|(w.page,w.rect)).collect();
+        if marks.is_empty(){self.boxes()}else{marks}
+    }
+
     pub fn furniture(&self) -> bool {
         matches!(
             self.kind.as_str(),
@@ -53,6 +117,15 @@ impl Unit {
         )
     }
     pub fn boxes(&self) -> Vec<(usize, BoxPx)> {
+        if !self.words.is_empty() {
+            let mut parts:Vec<(usize,BoxPx)>=vec![];
+            for w in &self.words{
+                if let Some((_,b))=parts.last_mut().filter(|(page,_)|*page==w.page) {
+                    *b=crate::position::union(*b,w.rect);
+                }else{parts.push((w.page,w.rect))}
+            }
+            return parts;
+        }
         self.bbox
             .map(|b| (self.page, b))
             .into_iter()
@@ -149,6 +222,9 @@ impl Unit {
             }
         }
         self.text = next;
+        let edits=self.edits();
+        self.fixes.retain(|old|edits.iter().any(|e|e.old==*old && (e.new.end<=prefix || e.new.start>=new_end)));
+
     }
 }
 
